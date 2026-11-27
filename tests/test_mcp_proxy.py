@@ -156,3 +156,30 @@ class CallsTheCatalog(ProxyTest):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ToolListChangesAreDeclared(unittest.TestCase):
+    """SAI-24: Claude Code reloads the tool list on tools/list_changed only from a server that declared
+    tools.listChanged, so switch_agent's notice must be backed by the capability."""
+
+    def test_the_server_declares_that_its_tool_list_changes(self):
+        options = mcp_server.mcp.initialization_options()
+        self.assertTrue(options.capabilities.tools.listChanged)
+
+    def test_stdio_runs_with_those_options(self):
+        seen = {}
+
+        class Streams:
+            async def __aenter__(self):
+                return "read", "write"
+
+            async def __aexit__(self, *exc):
+                return False
+
+        async def run(read, write, options):
+            seen["listChanged"] = options.capabilities.tools.listChanged
+
+        with mock.patch.object(mcp_server, "stdio_server", Streams), \
+                mock.patch.object(mcp_server.mcp._mcp_server, "run", run):
+            asyncio.run(mcp_server.mcp.run_stdio_async())
+        self.assertEqual(seen, {"listChanged": True})

@@ -36,6 +36,9 @@ import httpx
 import mcp.types as types
 from mcp.server.fastmcp import Context, FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
+from mcp.server.lowlevel import NotificationOptions
+from mcp.server.models import InitializationOptions
+from mcp.server.stdio import stdio_server
 
 from core import api
 from core import attachments
@@ -120,6 +123,17 @@ def _fill(tool: dict, arguments: dict, chat_id: str) -> dict:
 
 class SocietyMCP(FastMCP):
     """The local tools, then the bound agent's catalog tools."""
+
+    def initialization_options(self) -> InitializationOptions:
+        """What the server tells Claude Code it can do. tools.listChanged: the tool list changes when
+        switch_agent binds another agent, and Claude Code only reloads the list on tools/list_changed from a
+        server that declared it (FastMCP declares false). Without it a session that started unbound kept
+        only the local tools after switch_agent (SAI-24)."""
+        return self._mcp_server.create_initialization_options(NotificationOptions(tools_changed=True))
+
+    async def run_stdio_async(self) -> None:
+        async with stdio_server() as (read_stream, write_stream):
+            await self._mcp_server.run(read_stream, write_stream, self.initialization_options())
 
     async def list_tools(self):
         permissions = await _agent_permissions()
