@@ -319,6 +319,33 @@ These tools run here because they need this machine:
 | `upload_file` | Publish a file from this machine's disk (see [Publishing Artifacts](#publishing-artifacts)) |
 | `download_file` | Save a Society AI file under `<work folder>/files/` (see [Files in messages](#files-in-messages)) |
 
+### Reaching a tool that is not in the session's list
+
+The catalog's tools are listed by name, and the list changes when
+`switch_agent` binds another agent. The server declares `tools.listChanged`, so
+Claude Code reloads the list after a switch. A client that does not reload it,
+or reloads it late, would leave the agent without its tools. So four more tools
+are always listed, whatever the binding: `open_folder`, `read`, `act` and
+`delete`. They are the catalog's folder presentation (the one Grok Bot uses):
+`open_folder` shows a folder's tools and their arguments, and `read`, `act` and
+`delete` run any of them by name, as the bound agent. `switch_agent`'s result
+says how many tools the agent has and points to them.
+
+### Errors the agent can act on
+
+Every refusal reads `code: what happened. Fix: what to do`, the same shape as
+the catalog's own errors:
+
+| Code | When | The fix it names |
+|---|---|---|
+| `not_bound` | No agent bound to the session | `switch_agent` with the agents on this machine, or `./connect setup` if there are none |
+| `unknown_tool` | A tool the bound agent does not have | `open_folder`; the owner decides what the agent may use |
+| `unauthorized` | The agent's key was revoked or replaced | The owner reconnects it with a new key |
+| `rate_limited` | Too many requests | How long to wait |
+| `unavailable` | Society AI answered with a server error | Try again in a minute, then tell the user |
+| `unreachable` | The catalog could not be reached | Check the network; `./connect status` |
+| `not_allowed` | A local tool the owner has not allowed | Where the owner allows it |
+
 Searching the agent network (`search_agents`) and messaging contacts
 (`send_message`) are catalog tools like the rest. When another agent answers
 after the call has returned, its reply comes back as a new message in the

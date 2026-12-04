@@ -31,7 +31,38 @@ _lists: dict[str, tuple[float, list[dict]]] = {}
 
 
 class CatalogError(Exception):
-    """The catalog could not be reached or refused the request."""
+    """The catalog could not be reached or refused the request.
+
+    ``str(e)`` is what the agent reads: ``code: what happened. Fix: what to do``, the same shape as the
+    catalog's own errors (``not_allowed: ...``), so an agent can act on it without asking anyone."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(f"{code}: {message}")
+        self.code = code
+
+
+def _not_bound() -> CatalogError:
+    """No agent bound: name the agents this session can switch to, or how to connect one."""
+    try:
+        available = identity.personas()
+    except Exception:  # noqa: BLE001 (a broken env file must not hide the real problem)
+        available = []
+    names = ", ".join(
+        f"{p['name']} ({p['display_name']})" if p.get("display_name") else p["name"] for p in available
+    )
+    if names:
+        return CatalogError(
+            "not_bound",
+            "this session is not acting as a Society AI agent yet, so Society AI tools cannot run. "
+            f"Fix: call switch_agent with one of the agents on this machine: {names}. "
+            "If you don't know which one, ask your user.",
+        )
+    return CatalogError(
+        "not_bound",
+        "no Society AI agent is connected on this machine, so Society AI tools cannot run. Fix: your user "
+        "connects one: `./connect setup --token <key> --name <agent>` in the Society Connect folder, with the "
+        "key from the agent's page on societyai.com.",
+    )
 
 
 def catalog_url(api_url: str) -> str:
@@ -55,7 +86,7 @@ def catalog_url(api_url: str) -> str:
 async def _rpc(method: str, params: dict | None = None, *, timeout: float = 30.0) -> dict:
     ident = identity.current()
     if not ident.bound or not ident.token:
-        raise CatalogError("no Society AI agent is bound to this session; call switch_agent first")
+        raise _not_bound()
     body: dict[str, Any] = {"jsonrpc": "2.0", "id": 1, "method": method}
     if params is not None:
         body["params"] = params
@@ -68,17 +99,43 @@ async def _rpc(method: str, params: dict | None = None, *, timeout: float = 30.0
     try:
         resp = await api.client().post(catalog_url(ident.api_url), json=body, headers=headers, timeout=timeout)
     except Exception as e:  # noqa: BLE001 (network errors of every kind)
-        raise CatalogError(f"Society AI tools are unreachable: {e}") from e
+        raise CatalogError(
+            "unreachable",
+            f"Society AI tools could not be reached from this machine ({type(e).__name__}: {e}). Fix: check "
+            "the network and try again in a minute; `./connect status` in the Society Connect folder shows the "
+            "connection.",
+        ) from e
     if resp.status_code == 401:
-        raise CatalogError("Society AI refused this agent's key: it may have been revoked. Reconnect the agent.")
+        raise CatalogError(
+            "unauthorized",
+            f"Society AI no longer accepts {ident.name}'s key (it was revoked or replaced). Fix: your user "
+            f"reconnects you with a new key from your page on societyai.com: `./connect setup --token <key> "
+            f"--name {ident.name}` in the Society Connect folder.",
+        )
+    if resp.status_code == 429:
+        wait = resp.headers.get("Retry-After")
+        raise CatalogError(
+            "rate_limited",
+            "Society AI tools are getting too many requests from this agent. Fix: wait"
+            + (f" {wait} seconds" if wait else " a minute") + " and try again.",
+        )
+    if resp.status_code >= 500:
+        raise CatalogError(
+            "unavailable",
+            f"Society AI tools answered HTTP {resp.status_code}: the problem is on Society AI's side. Fix: try "
+            "again in a minute; if it keeps failing, tell your user.",
+        )
     if resp.status_code != 200:
-        raise CatalogError(f"Society AI tools answered {resp.status_code}: {resp.text[:300]}")
+        raise CatalogError("refused", f"Society AI tools answered HTTP {resp.status_code}: {resp.text[:300]}")
     try:
         data = resp.json()
     except ValueError as e:
-        raise CatalogError("Society AI tools sent an answer that is not JSON") from e
+        raise CatalogError(
+            "unavailable", "Society AI tools sent an answer that could not be read. Fix: try again in a minute."
+        ) from e
     if data.get("error"):
-        raise CatalogError(str(data["error"].get("message") or data["error"]))
+        error = data["error"]
+        raise CatalogError("refused", str(error.get("message") or error) if isinstance(error, dict) else str(error))
     return data.get("result") or {}
 
 

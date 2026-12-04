@@ -93,7 +93,8 @@ class ListsTheCatalog(ProxyTest):
     def test_local_tools_then_the_agents_catalog(self):
         names = self.names()
         self.assertEqual(names[:4], ["switch_agent", "upload_file", "download_file", "stop_session_mirror"])
-        self.assertEqual(names[4:], ["list_tasks", "list_company_agents", "send_group_message"])
+        self.assertEqual(names[4:8], ["open_folder", "read", "act", "delete"])
+        self.assertEqual(names[8:], ["list_tasks", "list_company_agents", "send_group_message"])
         sent = self.catalog.sent[0]
         self.assertEqual(sent["url"], "https://mcp.societyai.com/mcp")
         self.assertEqual(sent["headers"]["Authorization"], "Bearer sai_jenkins")
@@ -108,7 +109,9 @@ class ListsTheCatalog(ProxyTest):
 
     def test_an_unbound_session_shows_only_the_local_tools(self):
         self.who = ident(bound=False)
-        self.assertNotIn("list_tasks", self.names())
+        names = self.names()
+        self.assertNotIn("list_tasks", names)
+        self.assertIn("act", names)  # always there, and its call says how to bind
         self.assertEqual(self.catalog.sent, [])
 
     def test_local_tools_follow_the_permissions(self):
@@ -119,7 +122,7 @@ class ListsTheCatalog(ProxyTest):
 
     def test_an_unreachable_catalog_still_lists_the_local_tools(self):
         self.catalog.status = 502
-        self.assertEqual(self.names(), ["switch_agent", "upload_file", "download_file", "stop_session_mirror"])
+        self.assertEqual(self.names(), ["switch_agent", "upload_file", "download_file", "stop_session_mirror"] + ["open_folder", "read", "act", "delete"])
 
 
 class CallsTheCatalog(ProxyTest):
@@ -152,6 +155,116 @@ class CallsTheCatalog(ProxyTest):
         result = self.call("list_tasks", {})
         self.assertTrue(result.isError)
         self.assertIn("revoked", result.content[0].text)
+
+
+
+class ReachesToolsMissingFromTheList(ProxyTest):
+    """SAI-24 and any client that does not reload its tool list: open_folder, read, act and delete are always
+    listed and forward to the catalog's folder tools as the bound agent."""
+
+    def test_act_forwards_to_the_catalog_with_the_inner_tools_arguments_filled(self):
+        self.call("act", {"tool": "send_group_message", "args": {"text": "hi"}})
+        call = self.catalog.sent[-1]["body"]["params"]
+        self.assertEqual(call["name"], "act")
+        self.assertEqual(call["arguments"], {"tool": "send_group_message", "args": {"text": "hi", "chat_id": CHAT}})
+
+    def test_open_folder_is_passed_through(self):
+        self.call("open_folder", {"name": "tasks"})
+        self.assertEqual(self.catalog.sent[-1]["body"]["params"], {"name": "open_folder", "arguments": {"name": "tasks"}})
+
+    def test_an_inner_tool_the_bridge_does_not_know_is_left_to_the_catalog_to_explain(self):
+        self.call("read", {"tool": "no_such_tool", "args": {"x": 1}})
+        self.assertEqual(self.catalog.sent[-1]["body"]["params"]["arguments"], {"tool": "no_such_tool", "args": {"x": 1}})
+
+
+class ErrorsSayHowToFixThem(ProxyTest):
+    def text(self, result):
+        self.assertTrue(result.isError)
+        return result.content[0].text
+
+    def test_unbound_names_the_agents_to_switch_to(self):
+        self.who = ident(bound=False)
+        personas = [{"name": "jenkins", "display_name": "Jenkins"}, {"name": "buzz", "display_name": ""}]
+        with mock.patch.object(catalog_client.identity, "personas", return_value=personas):
+            text = self.text(self.call("act", {"tool": "create_task", "args": {}}))
+        self.assertIn("not_bound:", text)
+        self.assertIn("switch_agent", text)
+        self.assertIn("jenkins (Jenkins), buzz", text)
+        self.assertEqual(self.catalog.sent, [])
+
+    def test_unbound_with_no_agent_on_the_machine_says_how_to_connect_one(self):
+        self.who = ident(bound=False)
+        with mock.patch.object(catalog_client.identity, "personas", return_value=[]):
+            text = self.text(self.call("act", {"tool": "create_task"}))
+        self.assertIn("./connect setup --token", text)
+
+    def test_a_tool_the_agent_does_not_have_is_named_with_the_way_to_find_its_tools(self):
+        text = self.text(self.call("create_task", {"title": "x"}))
+        self.assertIn("unknown_tool: create_task is not one of jenkins's Society AI tools", text)
+        self.assertIn("open_folder", text)
+        self.assertEqual([s["body"]["method"] for s in self.catalog.sent], ["tools/list"])
+
+    def test_a_refused_key_says_who_reconnects_and_how(self):
+        self.names()
+        self.catalog.status = 401
+        text = self.text(self.call("list_tasks", {}))
+        self.assertIn("unauthorized:", text)
+        self.assertIn("--name jenkins", text)
+
+    def test_too_many_requests_says_how_long_to_wait(self):
+        self.names()
+
+        async def busy(url, json=None, headers=None, timeout=None):
+            return httpx.Response(429, headers={"Retry-After": "30"}, text="slow down")
+
+        self.catalog.post = busy
+        text = self.text(self.call("list_tasks", {}))
+        self.assertIn("rate_limited:", text)
+        self.assertIn("wait 30 seconds", text)
+
+    def test_a_server_error_says_it_is_on_society_ais_side(self):
+        self.names()
+        self.catalog.status = 503
+        text = self.text(self.call("list_tasks", {}))
+        self.assertIn("unavailable:", text)
+        self.assertIn("try again in a minute", text)
+
+    def test_a_network_failure_says_what_to_check(self):
+        self.names()
+
+        async def down(url, json=None, headers=None, timeout=None):
+            raise httpx.ConnectError("connection refused")
+
+        self.catalog.post = down
+        text = self.text(self.call("list_tasks", {}))
+        self.assertIn("unreachable:", text)
+        self.assertIn("./connect status", text)
+
+
+class SwitchAgentReportsTheTools(ProxyTest):
+    def switch(self):
+        new = ident(name="buzz")
+
+        def bind(name):
+            self.who = new
+            return new
+
+        with mock.patch.object(mcp_server.identity, "bind", side_effect=bind), \
+                mock.patch.object(mcp_server.identity, "personas", return_value=[]), \
+                mock.patch.object(mcp_server.identity, "refresh_display_name", return_value=new):
+            return parsed(asyncio.run(mcp_server.switch_agent("buzz")))
+
+    def test_the_result_counts_the_tools_and_names_the_way_to_reach_them(self):
+        out = self.switch()
+        self.assertEqual(out["switched_to"], "buzz")
+        self.assertIn("3 Society AI tools as buzz", out["tools"])
+        self.assertIn("open_folder", out["tools"])
+
+    def test_a_catalog_it_cannot_reach_is_reported_with_the_fix(self):
+        self.catalog.status = 503
+        out = self.switch()
+        self.assertNotIn("tools", out)
+        self.assertTrue(out["tools_error"].startswith("unavailable:"))
 
 
 if __name__ == "__main__":

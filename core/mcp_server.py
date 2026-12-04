@@ -17,6 +17,17 @@ Catalog calls get the session's chat (chat_id) and the agent's company
 (company_id, from COMPANY_ID) filled in when the tool takes them and the call
 does not say. Every result starts with the agent it ran as, so a wrong
 binding is visible on the first read.
+
+Reaching a tool that is not in the session's list. The catalog's tools are
+listed by name, and the list changes when switch_agent binds another agent.
+A client that does not reload its list (or reloads it late) would leave the
+agent without them, so four more tools are always listed, whatever the
+binding: open_folder, read, act and delete. They are the catalog's folder
+presentation (the one Grok Bot uses), forwarded as the bound agent, and reach
+every catalog tool by name.
+
+Errors say what happened and how to fix it: ``code: message. Fix: ...``
+(catalog_client.CatalogError), the shape of the catalog's own errors.
 """
 
 from __future__ import annotations
@@ -121,6 +132,73 @@ def _fill(tool: dict, arguments: dict, chat_id: str) -> dict:
     return args
 
 
+# The catalog's folder presentation (A2A society_connect/mcp_app.py), always listed here so every catalog tool
+# stays reachable when the session's tool list is missing it. Calls are forwarded as the bound agent; Society
+# Connect checks the folder, the verb, the arguments and the agent's permissions, and says what to do instead.
+_TOOL_ARGS = {
+    "type": "object",
+    "properties": {
+        "tool": {"type": "string", "description": "The tool's name, as open_folder shows it."},
+        "args": {"type": "object", "description": "The tool's arguments, as open_folder shows them."},
+    },
+    "required": ["tool"],
+}
+_WHEN = (
+    " Use the named Society AI tools in your tool list when they are there; this reaches the same tools when "
+    "one you need is missing from it."
+)
+REACH_TOOLS = [
+    types.Tool(
+        name="open_folder",
+        description=(
+            "Open a Society AI tool folder to see its tools: what each does, whether you use it with read, act "
+            "or delete, and its arguments. Folders include messages, tasks, inbox, home, agents, me, workspaces, "
+            "companies, automation, sessions, groups, knowledge and connector; a name you may not open is "
+            "answered with the folders you have." + _WHEN
+        ),
+        inputSchema={"type": "object", "properties": {"name": {"type": "string", "description": "The folder."}},
+                     "required": ["name"]},
+        annotations=types.ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+    ),
+    types.Tool(
+        name="read",
+        description="Use a Society AI tool that only reads (see open_folder): its name as tool, its arguments as "
+                    "args." + _WHEN,
+        inputSchema=_TOOL_ARGS,
+        annotations=types.ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+    ),
+    types.Tool(
+        name="act",
+        description="Use a Society AI tool that makes a change (see open_folder): its name as tool, its arguments "
+                    "as args. A change your user must approve first comes back as held, with where they approve "
+                    "it." + _WHEN,
+        inputSchema=_TOOL_ARGS,
+        annotations=types.ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False),
+    ),
+    types.Tool(
+        name="delete",
+        description="Use a Society AI tool that deletes something (see open_folder): its name as tool, its "
+                    "arguments as args. Only when your user asked for it." + _WHEN,
+        inputSchema=_TOOL_ARGS,
+        annotations=types.ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=False),
+    ),
+]
+REACH_NAMES = {t.name for t in REACH_TOOLS}
+
+
+def _error_result(text: str) -> types.CallToolResult:
+    return types.CallToolResult(content=[types.TextContent(type="text", text=f"{_label()}\n{text}")], isError=True)
+
+
+def _unknown_tool(name: str) -> str:
+    ident = _ident()
+    return (
+        f"unknown_tool: {name} is not one of {ident.name}'s Society AI tools. Either the name is off, or your "
+        "user has not allowed it to you (they decide on your page, under What it can do, or by making you their "
+        "Lead agent). Fix: open_folder shows the tools you have and how to use them."
+    )
+
+
 class SocietyMCP(FastMCP):
     """The local tools, then the bound agent's catalog tools."""
 
@@ -137,14 +215,14 @@ class SocietyMCP(FastMCP):
 
     async def list_tools(self):
         permissions = await _agent_permissions()
-        local = [t for t in await super().list_tools() if _allowed(t.name, permissions)]
+        local = [t for t in await super().list_tools() if _allowed(t.name, permissions)] + REACH_TOOLS
         names = {t.name for t in local}
         if not _ident().bound:
-            return local
+            return local  # a call to a reach tool says how to bind
         try:
             remote = await catalog_client.list_tools()
         except catalog_client.CatalogError:
-            return local  # the call itself explains when a catalog tool cannot be reached
+            return local  # the reach tools still say why when a catalog tool cannot be reached
         return local + [
             types.Tool(
                 name=t["name"], description=t.get("description"), inputSchema=t.get("inputSchema") or {"type": "object"},
@@ -157,8 +235,8 @@ class SocietyMCP(FastMCP):
         if self._tool_manager.get_tool(name) is not None:
             if not _allowed(name, await _agent_permissions()):
                 raise ToolError(
-                    f"Your owner has not allowed you {name} yet. They decide what you may do in "
-                    "Society AI, on your page (What it can do), or by making you their Lead agent."
+                    f"not_allowed: your user has not allowed you {name} yet. Fix: they decide what you may do "
+                    "in Society AI, on your page (What it can do), or by making you their Lead agent."
                 )
             token = chat_context.current_tool.set(name)
             try:
@@ -167,10 +245,19 @@ class SocietyMCP(FastMCP):
                 chat_context.current_tool.reset(token)
         try:
             tools = {t["name"]: t for t in await catalog_client.list_tools()}
-            args = _fill(tools.get(name) or {}, arguments, await chat_context.current_chat_id())
+            chat_id = await chat_context.current_chat_id()
+            if name in REACH_NAMES:
+                args = dict(arguments or {})
+                inner = tools.get(args.get("tool") or "")
+                if name != "open_folder" and inner is not None:
+                    args["args"] = _fill(inner, args.get("args") or {}, chat_id)
+            elif name in tools:
+                args = _fill(tools[name], arguments, chat_id)
+            else:
+                return _error_result(_unknown_tool(name))
             result = await catalog_client.call_tool(name, args)
         except catalog_client.CatalogError as e:
-            return types.CallToolResult(content=[types.TextContent(type="text", text=f"{_label()}\n{e}")], isError=True)
+            return _error_result(str(e))
         content = [types.TextContent(type="text", text=_label())] + [
             types.TextContent(type="text", text=c.get("text", "")) if c.get("type") == "text" else c
             for c in result.get("content") or []
@@ -190,6 +277,9 @@ async def switch_agent(agent_name: str = "", ctx: Optional[Context] = None) -> s
     banner and prefixed on every tool result). When the user asks to act as
     a different agent, e.g. "act as agent-8u6qy3ba", call this with that
     name. All later Society AI tools run as the new agent, with its tools.
+    The result says how many Society AI tools the agent has; if they do not
+    appear in your tool list, reach them with open_folder, read, act and
+    delete.
 
     Args:
         agent_name: Persona to switch to: canonical id (agent-8u6qy3ba) OR
@@ -231,8 +321,20 @@ async def switch_agent(agent_name: str = "", ctx: Optional[Context] = None) -> s
     out: dict[str, Any] = {"switched_to": new.name, "display_name": new.display_name, "api_url": new.api_url,
                            "verified": verified}
     if not verified:
-        out["warning"] = "switched, but a test API call failed: the key may be stale or the platform unreachable"
+        out["warning"] = (
+            "switched, but Society AI did not accept a test call as this agent (see check). If the key was "
+            f"revoked, your user reconnects the agent: `./connect setup --token <key> --name {new.name}` in the "
+            "Society Connect folder, with a new key from its page on societyai.com."
+        )
         out["check"] = check
+    try:
+        count = len(await catalog_client.list_tools())
+        out["tools"] = (
+            f"{count} Society AI tools as {new.name}. Your tool list is being updated to show them; if one you "
+            "need is missing from it, reach it with open_folder, read, act and delete."
+        )
+    except catalog_client.CatalogError as e:
+        out["tools_error"] = str(e)
     return _result(out)
 
 
