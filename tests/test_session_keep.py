@@ -301,5 +301,70 @@ class Dispatch(unittest.TestCase):
                          ("t1", "finished while you were away"))
 
 
+
+class OneTurnAtATime(unittest.TestCase):
+    """A second dispatch into a session mid-turn waits for that turn (company-lab.md G15).
+
+    The turn watch is per session: a dispatch delivered mid-turn used to replace the running
+    turn's watch, and the first dispatch then waited with nothing listening for its reply."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.b = _bridge(self._tmp.name)
+        owner = mock.patch.object(bridge, "classify_sender", return_value=OWNER)
+        owner.start()
+        self.addCleanup(owner.stop)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_each_dispatch_is_delivered_after_the_turn_before_it_and_gets_its_own_reply(self):
+        rec = SimpleNamespace(state="ready", work_item_key="key", session_id="sid", tmux_name="t",
+                              fresh_launch=False, chat_id="", title="", cwd="")
+        b = self.b
+        b._session_mgr = mock.Mock(get=mock.Mock(return_value=rec),
+                                   ensure_session=mock.AsyncMock(return_value=rec),
+                                   session_cwd=mock.Mock(return_value=self._tmp.name))
+        b._channel_hub = mock.Mock(is_connected=mock.Mock(return_value=True))
+        b._shipper = None
+        b._pending_session_tasks = {}
+        b._session_awaiting = {}
+        b._turn_usage = mock.Mock(return_value=None)
+        b._turn_files = mock.Mock(return_value=[])
+        delivered = []
+
+        async def deliver(channel_key, session_id, cwd, content, meta):
+            delivered.append(meta["event_id"])
+            return True
+
+        async def await_turn(fut, rec, work_dir, task_id):
+            return await fut, None, "replied"
+
+        b._deliver_to_session = deliver
+        b._await_turn = await_turn
+
+        async def go():
+            first = asyncio.ensure_future(b._execute_via_session("t1", "key", "title", "one", kind="task"))
+            second = asyncio.ensure_future(b._execute_via_session("t2", "key", "title", "two", kind="task"))
+            for _ in range(20):
+                await asyncio.sleep(0)
+            self.assertEqual(delivered, ["t1"])  # the second waits for the first turn
+            self.assertEqual(b._session_awaiting["sid"]["task_id"], "t1")  # the first keeps its watch
+            b._pending_session_tasks["t1"].set_result("reply one")
+            await first
+            for _ in range(20):
+                await asyncio.sleep(0)
+            self.assertEqual(delivered, ["t1", "t2"])
+            self.assertEqual(b._session_awaiting["sid"]["task_id"], "t2")
+            b._pending_session_tasks["t2"].set_result("reply two")
+            await second
+
+        run(go())
+        replies = [(c.args[0], c.args[1]) for c in b._send_task_complete.await_args_list]
+        self.assertEqual(replies, [("t1", "reply one"), ("t2", "reply two")])
+        self.assertEqual(b._session_awaiting, {})
+        self.assertFalse(b._session_turn_locks["sid"].locked())
+
+
 if __name__ == "__main__":
     unittest.main()

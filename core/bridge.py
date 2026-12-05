@@ -746,6 +746,8 @@ class Bridge:
         self._chat_history: dict[str, list[dict[str, str]]] = {}
         # Per-task lock to serialize messages in the same conversation
         self._task_locks: dict[str, asyncio.Lock] = {}
+        # Claude session id -> the lock a dispatch holds from delivery until its turn ends.
+        self._session_turn_locks: dict[str, asyncio.Lock] = {}
 
         # Session mode (v0.7): persistent interactive sessions per work item.
         # Hub + manager are created here; started in run(). Standard mode only.
@@ -3039,15 +3041,25 @@ class Bridge:
                 fetched, can_get_file=not is_contact or permission == "act"
             )
 
-        loop = asyncio.get_event_loop()
-        fut: asyncio.Future = loop.create_future()
-        self._pending_session_tasks[event_id := task_id] = fut
-        # The session's Stop hook resolves this by reading the transcript;
-        # registered before delivery so a fast turn cannot end before we are
-        # listening for it.
-        work_dir = mgr.session_cwd(rec)
-        self._session_awaiting[rec.session_id] = {"task_id": task_id, "cwd": work_dir}
+        # One turn at a time per session (company-lab.md G15): the turn watch is per
+        # session, so a dispatch into a session mid-turn used to replace the running
+        # turn's watch and leave that dispatch waiting with nothing listening. A
+        # dispatch now waits for the session's turn to end (the lock is FIFO), then
+        # delivers and gets its own reply.
+        turn_lock = self._session_turn_locks.setdefault(rec.session_id, asyncio.Lock())
+        if turn_lock.locked():
+            logger.info("Task %s: session %s is mid-turn; waiting for its turn to end",
+                        task_id, rec.session_id[:8])
+        await turn_lock.acquire()
         try:
+            loop = asyncio.get_event_loop()
+            fut: asyncio.Future = loop.create_future()
+            self._pending_session_tasks[event_id := task_id] = fut
+            # The session's Stop hook resolves this by reading the transcript;
+            # registered before delivery so a fast turn cannot end before we are
+            # listening for it.
+            work_dir = mgr.session_cwd(rec)
+            self._session_awaiting[rec.session_id] = {"task_id": task_id, "cwd": work_dir}
             # Two distinct failures, two distinct timeouts. Delivery either
             # lands in seconds or it never will, and reporting it as "the
             # agent did not reply" points the reader at the model when the
@@ -3133,6 +3145,7 @@ class Bridge:
             await self._send_task_complete(task_id, text or "(no reply)", exit_code=0, files=files,
                                            usage=usage)
         finally:
+            turn_lock.release()  # nothing below awaits: the next dispatch runs after this block
             self._pending_session_tasks.pop(task_id, None)
             # Only clear the turn watch if it is still ours: a follow-up
             # dispatch into the same session registers its own, and popping
