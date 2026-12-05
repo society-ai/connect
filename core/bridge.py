@@ -114,7 +114,9 @@ MAX_RESULT_CHARS = max(1000, int(os.getenv("MAX_RESULT_CHARS", "16000")))
 # A session's turn is waited for until it ends (a long coding turn takes as long as it takes),
 # checking every TURN_CHECK_S that its session is still running, and at most TURN_MAX_S in all.
 TURN_MAX_S = max(60, int(os.getenv("TURN_MAX_S", str(6 * 3600))))
-TURN_CHECK_S = 600.0
+# Also how soon a turn that ended without its Stop hook firing is picked up from the
+# transcript (at most two checks).
+TURN_CHECK_S = 180.0
 TOOL_CONCURRENCY_RETRIES = 5  # retries when Claude API returns 400 for tool concurrency
 TOOL_CONCURRENCY_BASE_DELAY = 3  # seconds between retries
 JWT_EXCHANGE_TIMEOUT = 15
@@ -2335,6 +2337,17 @@ class Bridge:
             return {"error": True, "message": str(e)}
 
     @staticmethod
+    def _transcript_size(cwd: str, session_id: str) -> Optional[int]:
+        """How many bytes a session's transcript holds (None: not there): a turn that
+        wrote nothing between two checks has the same size at both."""
+        from agents.claude_code.runner.transcript_shipper import transcript_path
+
+        try:
+            return os.path.getsize(transcript_path(cwd, session_id))
+        except OSError:
+            return None
+
+    @staticmethod
     def _turn_reply(cwd: str, session_id: str, event_id: str) -> tuple[Optional[str], bool]:
         """The prose a session wrote in response to one channel event, and
         whether the turn's last entry is final (stop_reason end_turn,
@@ -3164,12 +3177,17 @@ class Bridge:
         turn is not cut off and reported as unfinished. Every API_ERROR_POLL_S the
         transcript is read for a failure Claude Code reports instead of replying
         (expired login, rate limit: no Stop hook follows those); every TURN_CHECK_S
-        the session is checked to still be running. ``outcome``: ``replied`` (text),
+        the session is checked to still be running, and the transcript for a turn
+        that ended though its Stop hook never fired: final (end_turn) at two checks
+        in a row with nothing written between them, it is taken as the reply. Else
+        such a turn would hold its session's turn lock, and every dispatch queued
+        behind it, for TURN_MAX_S. ``outcome``: ``replied`` (text),
         ``error`` (reported), ``ended`` (its session stopped) or ``still_working``
         (TURN_MAX_S passed). Shielded, so a poll never cancels the real future."""
         loop = asyncio.get_event_loop()
         start = loop.time()
         next_check = start + TURN_CHECK_S
+        ended_at: Optional[int] = None  # transcript size at a check that found the turn final
         while True:
             now = loop.time()
             if now - start >= TURN_MAX_S:
@@ -3189,6 +3207,16 @@ class Bridge:
                 next_check = loop.time() + TURN_CHECK_S
                 if not await self._session_mgr._tmux_alive(rec.tmux_name):
                     return None, None, "ended"
+                so_far, final = self._turn_reply(work_dir, rec.session_id, task_id)
+                size = self._transcript_size(work_dir, rec.session_id)
+                if final and so_far is not None and size is not None:
+                    if size == ended_at:
+                        logger.warning("Task %s: the turn ended but its Stop hook never fired; "
+                                       "taking its reply from the transcript", task_id)
+                        return so_far, None, "replied"
+                    ended_at = size
+                else:
+                    ended_at = None
                 logger.info("Task %s: turn still running after %.0fs; waiting for it",
                             task_id, loop.time() - start)
 

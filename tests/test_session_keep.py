@@ -363,6 +363,50 @@ class OneTurnAtATime(unittest.TestCase):
         replies = [(c.args[0], c.args[1]) for c in b._send_task_complete.await_args_list]
         self.assertEqual(replies, [("t1", "reply one"), ("t2", "reply two")])
         self.assertEqual(b._session_awaiting, {})
+
+    def test_a_turn_whose_stop_hook_never_fired_releases_the_next_dispatch(self):
+        """The first turn ends but no Stop hook comes: at the checks its reply is read from the
+        transcript, and the dispatch queued behind it then runs (company-lab.md G13, G15)."""
+        rec = SimpleNamespace(state="ready", work_item_key="key", session_id="sid", tmux_name="t",
+                              fresh_launch=False, chat_id="", title="", cwd="")
+        b = self.b
+        b.API_ERROR_POLL_S = 0.01
+        b._session_mgr = mock.Mock(get=mock.Mock(return_value=rec),
+                                   ensure_session=mock.AsyncMock(return_value=rec),
+                                   session_cwd=mock.Mock(return_value=self._tmp.name),
+                                   _tmux_alive=mock.AsyncMock(return_value=True))
+        b._channel_hub = mock.Mock(is_connected=mock.Mock(return_value=True))
+        b._shipper = None
+        b._pending_session_tasks = {}
+        b._session_awaiting = {}
+        b._turn_usage = mock.Mock(return_value=None)
+        b._turn_files = mock.Mock(return_value=[])
+        b._turn_api_error = mock.Mock(return_value=None)
+        b._turn_reply = mock.Mock(side_effect=lambda cwd, sid, task: ("reply one", True) if task == "t1"
+                                  else (None, False))
+        b._transcript_size = mock.Mock(return_value=4096)
+        delivered = []
+
+        async def deliver(channel_key, session_id, cwd, content, meta):
+            delivered.append(meta["event_id"])
+            return True
+
+        b._deliver_to_session = deliver
+
+        async def go():
+            first = asyncio.ensure_future(b._execute_via_session("t1", "key", "title", "one", kind="task"))
+            second = asyncio.ensure_future(b._execute_via_session("t2", "key", "title", "two", kind="task"))
+            await asyncio.wait_for(first, 5)  # no Stop hook ever sets t1's future
+            for _ in range(20):
+                await asyncio.sleep(0)
+            self.assertEqual(delivered, ["t1", "t2"])
+            b._pending_session_tasks["t2"].set_result("reply two")  # t2's hook does fire
+            await asyncio.wait_for(second, 5)
+
+        with mock.patch.object(bridge, "TURN_CHECK_S", 0.02):
+            run(go())
+        replies = [(c.args[0], c.args[1]) for c in b._send_task_complete.await_args_list]
+        self.assertEqual(replies, [("t1", "reply one"), ("t2", "reply two")])
         self.assertFalse(b._session_turn_locks["sid"].locked())
 
 
