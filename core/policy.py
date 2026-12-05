@@ -26,7 +26,7 @@ from typing import Optional
 
 import httpx
 
-from agents.claude_code.runner.session_manager import PersonaPolicy
+from agents.claude_code.runner.session_manager import PersonaPolicy, session_effort, session_model
 
 logger = logging.getLogger("policy")
 
@@ -119,6 +119,9 @@ def apply_local_env(policy: PersonaPolicy, persona: str) -> None:
     limit = (_env(persona, "CONTACT_PERMISSION_LIMIT") or "").lower()
     if limit in ("chat", "read", "act"):
         policy.contact_permission_limit = limit
+    # Beats the agent's model and effort set on Society AI (sent with each dispatch).
+    policy.model = session_model(_env(persona, "CLAUDE_MODEL")) or policy.model
+    policy.effort = session_effort(_env(persona, "CLAUDE_EFFORT")) or policy.effort
 
 
 async def resolve_policy(

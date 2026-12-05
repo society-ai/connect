@@ -483,6 +483,8 @@ All configuration is via environment variables (set in `.env`):
 | `SANDBOX_NAME` | No | `society-ai-agent` | Sandbox name (secured mode) |
 | `SANDBOX_BASE_IMAGE` | No | `claude` | OpenShell base image (secured mode) |
 | `SANDBOX_TIMEOUT` | No | `600` | Per-task timeout, seconds (secured mode) |
+| `CLAUDE_MODEL` | No | (the agent's setting) | Model this agent's sessions run with on this machine (`opus`, `sonnet`, `haiku`, `fable` or a full Claude model name, `claude-...`). Beats the model set on the agent's page in Society AI; neither set means Claude Code's default. Applies when a session starts |
+| `CLAUDE_EFFORT` | No | (the agent's setting) | Effort level for this agent's sessions: `low`, `medium`, `high`, `xhigh` or `max`. Beats the agent's setting in Society AI |
 | `TURN_MAX_S` | No | `21600` | Longest a session's turn is waited for, seconds. A turn is waited for until it ends (its session is checked every 10 minutes); only past this is it reported as still working |
 
 ## Secured Mode (OpenShell)

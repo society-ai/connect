@@ -1333,6 +1333,9 @@ class Bridge:
                             task_identifier=(
                                 (frame or {}).get("task_identifier") if kind == "task_assigned" else None
                             ),
+                            # The agent's model and effort on Society AI.
+                            model=metadata.get("session_model") or "",
+                            effort=metadata.get("session_effort") or "",
                         )
                     elif not sender.is_owner:
                         # The one-shot spawn path (session mode off, or the
@@ -2871,6 +2874,8 @@ class Bridge:
         inbox_chat: str = "",
         agent_task_id: str | None = None,
         task_identifier: str | None = None,
+        model: str = "",
+        effort: str = "",
     ) -> None:
         """Dispatch a work item into a persistent session and wait for its
         reply, then complete the A2A task. The event_id we send IS the A2A
@@ -2945,6 +2950,8 @@ class Bridge:
                 # Task work gets the task's own git worktree (task_worktree).
                 agent_task_id=agent_task_id or "",
                 task_key=str(task_identifier or ""),
+                model=model if isinstance(model, str) else "",
+                effort=effort if isinstance(effort, str) else "",
             )
         except Exception as e:
             logger.exception("Session launch failed for %s", work_item_key)

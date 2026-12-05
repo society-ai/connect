@@ -107,6 +107,36 @@ class PersonaPolicy:
     # Machine owner's cap on what this agent may do for ANY contact
     # (chat | read | act). Local only: the platform can never raise it.
     contact_permission_limit: str = "act"
+    # The model and effort its sessions run with, set on this machine
+    # (CLAUDE_MODEL / CLAUDE_EFFORT): beats the agent's setting on Society AI.
+    model: str = ""
+    effort: str = ""
+
+
+# Claude Code's effort levels (claude --effort).
+EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
+# A Claude model alias (fable, opus, sonnet, haiku, opusplan), optionally with a
+# context suffix (opus[1m]), or a Claude model's full name (claude-...). Nothing
+# else: an older agent's settings can name another provider's model.
+_MODEL_NAME = re.compile(r"(fable|opus|sonnet|haiku|opusplan)(\[[A-Za-z0-9]{1,8}\])?|claude-[A-Za-z0-9._-]{1,90}")
+
+
+def session_model(value) -> str:
+    """A model name fit for claude --model, or "" (Claude Code's own default)."""
+    v = value.strip() if isinstance(value, str) else ""
+    if v and not _MODEL_NAME.fullmatch(v):
+        logger.warning("Ignoring model %r: not a model name", v[:100])
+        return ""
+    return v
+
+
+def session_effort(value) -> str:
+    """An effort level for claude --effort, or "" (Claude Code's own default)."""
+    v = value.strip().lower() if isinstance(value, str) else ""
+    if v and v not in EFFORT_LEVELS:
+        logger.warning("Ignoring effort %r: not one of %s", v[:40], ", ".join(EFFORT_LEVELS))
+        return ""
+    return v
 
 
 @dataclass
@@ -145,6 +175,8 @@ class SessionRecord:
     worktree_repo: str = ""            # (kept after removal: the task's worktree
                                        # is made again if it comes back)
     worktree_note: str = ""            # what its folder guide says about it
+    model: str = ""                    # the agent's model and effort on Society AI
+    effort: str = ""                   # when it last launched ("" = Claude Code's default)
 
 # Fields saved to disk; the rest is per-process runtime state.
 _REMEMBERED_FIELDS = (
@@ -314,6 +346,8 @@ class SessionManager:
         chat_id: str = "",
         agent_task_id: str = "",
         task_key: str = "",
+        model: str = "",
+        effort: str = "",
     ) -> SessionRecord:
         """Return a live session for the work item, launching or resuming as
         needed. Concurrency-safe per work item.
@@ -321,6 +355,10 @@ class SessionManager:
         `agent_task_id` (and its identifier, `task_key`) on a session's first
         launch makes it a task session: if the agent's work folder is in a git
         repository, it works in the task's own worktree (task_worktree).
+
+        `model` and `effort` are the agent's settings on Society AI; a launch
+        (or resume) runs with them unless this machine sets its own. A session
+        already running keeps what it launched with.
 
         `chat_id` is the owner's app Chat the message came from. It is
         recorded before launch, so the session's MCP server finds it from
@@ -380,6 +418,7 @@ class SessionManager:
                     rec.task_key = task_key or agent_task_id[:8]
             if chat_id:
                 rec.chat_id = chat_id
+            rec.model, rec.effort = session_model(model), session_effort(effort)
 
             resume = rec.has_run_once and self._has_history(rec)
             rec.fresh_launch = not resume
@@ -655,6 +694,14 @@ class SessionManager:
         # sessions do.
         if pol.remote_control and not rec.background:
             cmd += ["--remote-control", rec.title[:60]]
+        # Each agent its own model and effort: this machine's setting, else the agent's
+        # on Society AI, else Claude Code's default. Flags, not env: a tmux session
+        # starts with the tmux server's environment, not this agent's.
+        model, effort = pol.model or rec.model, pol.effort or rec.effort
+        if model:
+            cmd += ["--model", model]
+        if effort:
+            cmd += ["--effort", effort]
         return cmd
 
     def _owner_command(self, rec: SessionRecord, pol: PersonaPolicy, resume: bool):
