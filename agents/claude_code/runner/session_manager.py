@@ -173,6 +173,10 @@ class SessionManager:
         # concurrency, or explicit). The bridge uses it to ship the final
         # transcript delta + flip the platform mirror to 'ended'.
         self.on_reap = None  # async (SessionRecord) -> None
+        # Whether a session has a turn running that the bridge is waiting for
+        # (a dispatch not yet answered). Such a session is never reaped: not
+        # over the concurrency cap, not when idle, not when the bridge stops.
+        self.is_busy = None  # (SessionRecord) -> bool
 
     # -- policy registration --------------------------------------------------
 
@@ -193,12 +197,39 @@ class SessionManager:
         if self._reaper_task is None:
             self._reaper_task = asyncio.ensure_future(self._reaper_loop())
 
-    async def stop(self) -> None:
+    async def stop(self) -> list[SessionRecord]:
+        """Stop for a bridge shutdown: close the idle sessions and keep the ones
+        with a turn running, which go on working in tmux; the next start finds
+        them again (reattach) and waits for their reply. Returns the kept ones."""
         if self._reaper_task:
             self._reaper_task.cancel()
             self._reaper_task = None
+        kept = []
         for rec in list(self._sessions.values()):
+            if rec.state == "ready" and self._busy(rec):
+                logger.info("Keeping session %s running: a turn is in progress", rec.work_item_key)
+                kept.append(rec)
+                continue
             await self._tmux_kill(rec.tmux_name)
+        self._save_registry()
+        return kept
+
+    async def reattach(self) -> list[SessionRecord]:
+        """At start, take back the remembered sessions still running in tmux (a turn
+        kept through a restart, or everything after a crash) instead of treating
+        them as closed. Their channel reconnects on its own; an idle one is reaped
+        as usual once its idle time passes."""
+        running = await self._tmux_sessions()
+        found = []
+        for rec in self._sessions.values():
+            if rec.state == "closed" and rec.tmux_name in running:
+                rec.state = "ready"
+                rec.last_active = time.time()
+                found.append(rec)
+        if found:
+            logger.info("Reattached %d running session(s): %s", len(found),
+                        ", ".join(r.work_item_key for r in found))
+        return found
 
     def resolve(self, work_item_key: str) -> str:
         """Resolve an aliased key (e.g. the chat a task session projects
@@ -393,7 +424,7 @@ class SessionManager:
                 continue
             if rec.cwd and not os.path.isdir(rec.cwd):
                 continue  # its folder is gone, so its history can't be resumed
-            rec.state = "closed"  # nothing survives a bridge restart
+            rec.state = "closed"  # until reattach finds it still running
             self._sessions[rec.work_item_key] = rec
         aliases = data.get("aliases")
         if isinstance(aliases, dict):
@@ -840,13 +871,33 @@ class SessionManager:
             r for r in self._sessions.values()
             if r.persona == persona and r.state == "ready"
         ]
-        if len(live) < pol.max_concurrent:
+        over = len(live) - pol.max_concurrent + 1
+        if over <= 0:
             return
-        # Reap the least-recently-active over the cap.
-        live.sort(key=lambda r: r.last_active)
-        for r in live[: len(live) - pol.max_concurrent + 1]:
+        # Reap the least recently active idle sessions over the cap. A session
+        # with a turn running is never one of them: going over the cap for a
+        # while is better than killing work in flight.
+        idle = sorted((r for r in live if not self._busy(r)), key=lambda r: r.last_active)
+        for r in idle[:over]:
             logger.info("Concurrency cap for %s: reaping %s", persona, r.work_item_key)
             await self.reap(r.work_item_key)
+        if len(idle) < over:
+            logger.warning("Concurrency cap for %s: %d session(s) over the cap of %d, all with a "
+                           "turn running; none reaped", persona, over - len(idle), pol.max_concurrent)
+
+    # A session whose transcript was written this recently is working (a turn
+    # the owner typed in it, which no dispatch waits for).
+    BUSY_TRANSCRIPT_S = 120.0
+
+    def _busy(self, rec: SessionRecord) -> bool:
+        if self.is_busy is not None:
+            try:
+                if self.is_busy(rec):
+                    return True
+            except Exception:
+                logger.exception("is_busy failed for %s", rec.work_item_key)
+                return True  # when unsure, keep it
+        return self._transcript_recently_active(rec, self.BUSY_TRANSCRIPT_S)
 
     def touch_by_session_id(self, session_id: str) -> None:
         """Refresh the idle clock for whichever work item this Claude session
@@ -882,23 +933,29 @@ class SessionManager:
         while True:
             try:
                 await asyncio.sleep(60)
-                now = time.time()
-                for rec in list(self._sessions.values()):
-                    if rec.state != "ready":
-                        continue
-                    pol = self.policy(rec.persona)
-                    if pol.keep_alive:
-                        continue
-                    if now - rec.last_active > pol.idle_reap_minutes * 60 and \
-                            not self._transcript_recently_active(
-                                rec, pol.idle_reap_minutes * 60):
-                        logger.info("Idle-reaping %s (idle %.0fm)",
-                                    rec.work_item_key, (now - rec.last_active) / 60)
-                        await self.reap(rec.work_item_key)
+                await self._reap_idle()
             except asyncio.CancelledError:
                 return
             except Exception:
                 logger.exception("reaper loop error")
+
+    async def _reap_idle(self) -> None:
+        now = time.time()
+        for rec in list(self._sessions.values()):
+            if rec.state != "ready":
+                continue
+            pol = self.policy(rec.persona)
+            if pol.keep_alive:
+                continue
+            if now - rec.last_active > pol.idle_reap_minutes * 60 and \
+                    not self._transcript_recently_active(rec, pol.idle_reap_minutes * 60):
+                if self.is_busy is not None and self._busy(rec):
+                    # A turn the bridge waits for can be quiet longer than the idle
+                    # window (a long tool call writes nothing until it returns).
+                    continue
+                logger.info("Idle-reaping %s (idle %.0fm)",
+                            rec.work_item_key, (now - rec.last_active) / 60)
+                await self.reap(rec.work_item_key)
 
     # -- tmux helpers ---------------------------------------------------------
 
@@ -914,6 +971,18 @@ class SessionManager:
         )
         await proc.wait()
         return proc.returncode == 0
+
+    async def _tmux_sessions(self) -> set[str]:
+        """The names of the tmux sessions running now (empty when there is no tmux server)."""
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "tmux", "list-sessions", "-F", "#{session_name}",
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+            )
+            out, _ = await proc.communicate()
+        except OSError:
+            return set()
+        return set(out.decode(errors="replace").split()) if proc.returncode == 0 else set()
 
     async def _tmux_kill(self, name: str) -> None:
         proc = await asyncio.create_subprocess_exec(

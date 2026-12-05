@@ -79,6 +79,7 @@ from core import folders
 from core import removal
 from core.attachments import FILES_DIRNAME, Attachment, fetch_all, parse_file_parts, prompt_block
 from core.chat_context import chat_headers, valid_chat_id
+from core.dispatch_journal import DispatchJournal
 from core.install_identity import install_identity
 from typing import Any, Optional
 
@@ -698,6 +699,9 @@ class Bridge:
     # dead turn is reported in seconds rather than at the task timeout, large
     # enough to be free next to the file read it costs.
     API_ERROR_POLL_S = 3.0
+    # Dispatches accepted and not yet answered, on disk (core/dispatch_journal.py).
+    _journal: Optional[DispatchJournal] = None
+    _dispatches_resumed = False
 
     def __init__(self, ctx: "AgentContext | None" = None):
         # ctx carries this runner's agent identity + local file access.
@@ -724,6 +728,10 @@ class Bridge:
         self._inflight_dispatches = 0
         self._pending_update: dict | None = None
         self._semaphore = asyncio.Semaphore(MAX_CONCURRENT_TASKS)
+        # Kept across restarts: a restarted bridge finishes what it accepted
+        # (_resume_dispatches) instead of leaving the sender waiting forever.
+        self._journal = DispatchJournal(os.path.join(self.ctx.state_dir, "dispatches.json"),
+                                        max_age_s=TURN_MAX_S)
         self._msg_counter = 0
         self._ws_jwt: str | None = None
         # The owner's user id, from the registration ack or our own WS JWT.
@@ -775,6 +783,8 @@ class Bridge:
             # claude session_id -> {task_id, cwd} for a dispatch whose turn
             # has not ended yet. The Stop hook is what closes these out.
             self._session_awaiting: dict[str, dict] = {}
+            # A session with a dispatch waiting on its turn is never reaped.
+            self._session_mgr.is_busy = lambda rec: rec.session_id in self._session_awaiting
             logger.info("SESSION_MODE enabled: work runs in persistent sessions")
 
             # Transcript mirroring (recorded workspace). Ships per-turn JSONL
@@ -991,6 +1001,11 @@ class Bridge:
                     owner_id = result.get("owner_user_id")
                     if isinstance(owner_id, str) and owner_id.strip():
                         self._owner_user_id = owner_id.strip()
+                    if self._journal is not None and not self._dispatches_resumed:
+                        # Once per process, after the owner is known (a resumed
+                        # dispatch is classified owner or contact again).
+                        self._dispatches_resumed = True
+                        asyncio.ensure_future(self._resume_dispatches())
                     owner_name = result.get("owner_name")
                     if (self._session_mgr is not None and isinstance(owner_name, str)
                             and owner_name.strip() and not os.getenv("OWNER_NAME", "").strip()):
@@ -1050,6 +1065,9 @@ class Bridge:
             # just-accepted dispatch already defers an agent.update that
             # arrives on the very next frame.
             self._inflight_dispatches += 1
+            params.setdefault("id", msg_id or str(uuid.uuid4()))
+            if self._journal is not None:
+                self._journal.accept(str(params["id"]), msg_id, params)
             asyncio.create_task(self.handle_task_execute(msg_id, params))
 
         elif method == "agent.update":
@@ -1182,9 +1200,12 @@ class Bridge:
                 MAX_CONCURRENT_TASKS, task_id,
             )
 
+        interrupted = False
         async with self._semaphore:
             async with task_lock:
                 self._active_tasks.add(task_id)
+                if self._journal is not None:
+                    self._journal.started(task_id)
                 try:
                     if self._runner is not None and not sender.is_owner and not self._runner.capabilities.enforces_limits:
                         # This type's runner cannot hold a contact to its level (the agent's own tools
@@ -1342,12 +1363,18 @@ class Bridge:
                             instructions_block=instructions_block,
                             chat_id=_owner_chat_id(metadata) or "",
                         )
+                except asyncio.CancelledError:
+                    # The bridge is stopping: the journal keeps it for the next start.
+                    interrupted = True
+                    raise
                 except Exception as e:
                     logger.exception("Task %s failed with unhandled exception", task_id)
                     await self._send_task_complete(
                         task_id, f"Internal error: {type(e).__name__}: {e}", exit_code=1
                     )
                 finally:
+                    if self._journal is not None and not interrupted:
+                        self._journal.done(task_id)
                     self._active_tasks.discard(task_id)
                     self._inflight_dispatches = max(0, self._inflight_dispatches - 1)
                     # A user-approved update that arrived mid-work runs once
@@ -3018,13 +3045,25 @@ class Bridge:
             # lands in seconds or it never will, and reporting it as "the
             # agent did not reply" points the reader at the model when the
             # message never reached it.
-            delivered = await self._deliver_to_session(
-                channel_key,
-                rec.session_id,
-                work_dir,
-                content,
-                {"event_id": task_id, "kind": kind},
-            )
+            entry = self._journal.get(task_id) if self._journal is not None else None
+            # Resumed after a bridge restart, with its turn already started in this
+            # session (kept running through the restart): wait for that turn.
+            resumed = bool(entry and entry.get("step") == "delivered"
+                           and entry.get("session_id") == rec.session_id)
+            if resumed:
+                logger.info("Task %s: waiting again for its turn in session %s",
+                            task_id, rec.session_id[:8])
+                delivered = True
+            else:
+                delivered = await self._deliver_to_session(
+                    channel_key,
+                    rec.session_id,
+                    work_dir,
+                    content,
+                    {"event_id": task_id, "kind": kind},
+                )
+                if delivered and self._journal is not None:
+                    self._journal.delivered(task_id, rec.session_id, work_dir, channel_key)
             mgr.touch(channel_key)
             report("received" if delivered else "unreachable")
             if not delivered:
@@ -3039,6 +3078,12 @@ class Bridge:
                     exit_code=1,
                 )
                 return
+            if resumed:
+                # The turn may have ended while the bridge was down, when its Stop
+                # hook had nobody to tell.
+                so_far, final = self._turn_reply(work_dir, rec.session_id, task_id)
+                if so_far is not None and final and not fut.done():
+                    fut.set_result(so_far)
             text, reported, outcome = await self._await_turn(fut, rec, work_dir, task_id)
 
             # What the turn used, whatever it ended with (the tokens were spent either way).
@@ -3127,6 +3172,45 @@ class Bridge:
                 logger.info("Task %s: turn still running after %.0fs; waiting for it",
                             task_id, loop.time() - start)
 
+    async def _resume_dispatches(self) -> None:
+        """Finish the dispatches a stopped bridge left unanswered (company-lab.md G14).
+
+        Never started, or started in session mode without reaching the session:
+        run again (nothing of it ran). Delivered to a session still running
+        (reattached): wait again for its turn. Delivered to a session that is
+        gone: its reply if the turn ended, else say it stopped. Started with
+        another agent type, whose turn died with the bridge: say so; running it
+        again could do half-done work twice."""
+        for task_id, entry in self._journal.entries():
+            if task_id in self._active_tasks:
+                continue
+            step = entry.get("step")
+            params = entry["params"]
+            if step == "delivered":
+                key, sid = entry.get("work_item_key") or "", entry.get("session_id") or ""
+                rec = self._session_mgr.get(key) if self._session_mgr is not None else None
+                if rec is None or rec.state != "ready" or rec.session_id != sid:
+                    text, final = self._turn_reply(entry.get("cwd") or "", sid, task_id)
+                    if text is not None and final:
+                        logger.info("Task %s: its turn ended while the bridge was down", task_id)
+                        await self._send_task_complete(task_id, text or "(no reply)", exit_code=0)
+                    else:
+                        note = "The agent's session stopped before it replied (its bridge restarted)."
+                        await self._send_task_complete(
+                            task_id, f"{text}\n\n({note} Above is what it wrote until then.)"
+                            if text else note, exit_code=1)
+                    self._journal.done(task_id)
+                    continue
+            elif step == "started" and not self._session_mode:
+                await self._send_task_complete(
+                    task_id, "The agent's bridge restarted while it was working on this, so the work "
+                    "stopped. Send it again to start over.", exit_code=1)
+                self._journal.done(task_id)
+                continue
+            logger.info("Resuming task %s (%s before the restart)", task_id, step)
+            self._inflight_dispatches += 1
+            asyncio.ensure_future(self.handle_task_execute(entry.get("msg_id"), params))
+
     # -- Main loop -----------------------------------------------------------
 
     async def run(self):
@@ -3154,6 +3238,9 @@ class Bridge:
         if self._session_mode:
             try:
                 await self._channel_hub.start()
+                # Sessions kept running through a restart are taken back before any
+                # dispatch, so a resumed one waits for its turn instead of relaunching.
+                await self._session_mgr.reattach()
                 self._session_mgr.start()
                 if self._shipper is not None:
                     # Retry parked mirror flips: immediately (catches flips
@@ -3346,17 +3433,21 @@ async def _teardown_bridge(bridge: "Bridge") -> None:
         except Exception as e:
             logger.warning("sandbox stop (%s): %s", bridge.ctx.name, e)
     if getattr(bridge, "_session_mgr", None):
+        # A session with a turn running is kept (the next start waits for its reply);
+        # only the ones closed here are flipped to ended.
+        kept: list = []
+        try:
+            kept = await bridge._session_mgr.stop()
+        except Exception as e:
+            logger.warning("session mgr stop (%s): %s", bridge.ctx.name, e)
         if getattr(bridge, "_shipper", None):
             try:
+                kept_ids = {r.session_id for r in kept}
                 for rec in list(bridge._session_mgr._sessions.values()):
-                    if rec.state == "ready":
+                    if rec.state == "ready" and rec.session_id not in kept_ids:
                         bridge._shipper.park_status(rec.session_id, "ended")
             except Exception as e:
                 logger.warning("park ended flips (%s): %s", bridge.ctx.name, e)
-        try:
-            await bridge._session_mgr.stop()
-        except Exception as e:
-            logger.warning("session mgr stop (%s): %s", bridge.ctx.name, e)
     if getattr(bridge, "_channel_hub", None):
         try:
             await bridge._channel_hub.stop()
