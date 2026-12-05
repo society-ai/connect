@@ -121,17 +121,20 @@ Do not create files, commit or push here.
 
 Do your work in those folders. You have full access to them, and their own
 CLAUDE.md instructions are loaded.
-
+{note}
 (Written by the Society AI bridge; edits here are overwritten. Change the
 folders with ./connect status in the Society AI Connect folder.)
 """
 
 
-def write_session_guide(path: pathlib.Path, work_dirs: list[str]) -> None:
+def write_session_guide(path: pathlib.Path, work_dirs: list[str], note: str = "") -> None:
     """Tell a session started here where its real work is. Without it, a
-    session starting in an empty placeholder repo takes it for its project."""
+    session starting in an empty placeholder repo takes it for its project.
+    `note` adds a paragraph (a task session's own worktree)."""
     listing = "\n".join(f"- `{d}`" for d in work_dirs if d) or "- (none configured: ask your owner)"
     try:
-        (path / "CLAUDE.md").write_text(SESSION_FOLDER_GUIDE.format(folders=listing))
+        (path / "CLAUDE.md").write_text(
+            SESSION_FOLDER_GUIDE.format(folders=listing, note=f"\n{note.strip()}\n" if note.strip() else "")
+        )
     except OSError as e:
         logger.warning("Could not write the folder guide in %s: %s", path, e)

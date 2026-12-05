@@ -137,12 +137,20 @@ class SessionRecord:
                                        # sidebar group ("" = the owner)
     chat_id: str = ""                  # the owner's app Chat this session works in
                                        # (System of Record context); "" if none
+    agent_task_id: str = ""            # the board task a task session works on
+    task_key: str = ""                 # its identifier (SAI-12): names its branch
+    worktree: str = ""                 # the task's own git worktree folder it works
+                                       # in, in place of the work folder (task_worktree)
+    worktree_root: str = ""            # that worktree's top, and its repository
+    worktree_repo: str = ""            # (kept after removal: the task's worktree
+                                       # is made again if it comes back)
+    worktree_note: str = ""            # what its folder guide says about it
 
 # Fields saved to disk; the rest is per-process runtime state.
 _REMEMBERED_FIELDS = (
     "work_item_key", "persona", "session_id", "tmux_name", "title", "last_active",
     "has_run_once", "background", "permission", "contact_label", "cwd", "sender_group",
-    "chat_id",
+    "chat_id", "agent_task_id", "task_key", "worktree", "worktree_root", "worktree_repo",
 )
 
 
@@ -254,6 +262,9 @@ class SessionManager:
         closed_rows = [r for r in rows if r["state"] not in ("ready", "starting")]
         return open_rows + closed_rows[:30]
 
+    def records(self) -> list[SessionRecord]:
+        return list(self._sessions.values())
+
     def touch(self, work_item_key: str) -> None:
         rec = self._sessions.get(self.resolve(work_item_key))
         if rec:
@@ -270,9 +281,15 @@ class SessionManager:
         contact_label: str = "",
         sender_group: str = "",
         chat_id: str = "",
+        agent_task_id: str = "",
+        task_key: str = "",
     ) -> SessionRecord:
         """Return a live session for the work item, launching or resuming as
         needed. Concurrency-safe per work item.
+
+        `agent_task_id` (and its identifier, `task_key`) on a session's first
+        launch makes it a task session: if the agent's work folder is in a git
+        repository, it works in the task's own worktree (task_worktree).
 
         `chat_id` is the owner's app Chat the message came from. It is
         recorded before launch, so the session's MCP server finds it from
@@ -324,6 +341,9 @@ class SessionManager:
             rec.contact_label = contact_label
             if not rec.cwd:
                 rec.sender_group = sender_group
+                if agent_task_id and permission in (None, "act"):
+                    rec.agent_task_id = agent_task_id
+                    rec.task_key = task_key or agent_task_id[:8]
             if chat_id:
                 rec.chat_id = chat_id
 
@@ -408,6 +428,7 @@ class SessionManager:
     # -- launching ------------------------------------------------------------
 
     async def _launch(self, rec: SessionRecord, pol: PersonaPolicy, *, resume: bool) -> None:
+        await self._ensure_worktree(rec, pol)
         if rec.permission is None:
             cwd, cmd, env_set, env_unset = self._owner_command(rec, pol, resume)
         else:
@@ -528,6 +549,48 @@ class SessionManager:
         detail = f": {lines[0]}" if lines else ""
         return f"`claude --version` failed with exit code {proc.returncode}{detail}"
 
+    async def _ensure_worktree(self, rec: SessionRecord, pol: PersonaPolicy) -> None:
+        """A task session works in the task's own worktree (made again if a
+        finished task's was removed and the task came back). Only sessions
+        that started as task sessions: one that began in the shared folder
+        keeps it, its history assumes it."""
+        if not rec.agent_task_id or (rec.cwd and not rec.worktree_repo):
+            return
+        from agents.claude_code.runner import task_worktree
+        wt = await asyncio.to_thread(task_worktree.ensure, pol.work_dir, rec.persona, rec.task_key)
+        if wt is None:
+            rec.worktree = rec.worktree_root = ""
+            return
+        rec.worktree, rec.worktree_root, rec.worktree_repo = wt.path, wt.root, wt.repo
+        rec.worktree_note = (
+            f"This task works in its own git worktree, `{wt.path}`, a copy of branch `{wt.branch}` "
+            "that another session of the task holds. Read it to review the work; if you must change "
+            "something, commit on a new branch."
+            if wt.detached else
+            f"This task works in its own git worktree, `{wt.path}`, on branch `{wt.branch}`. Make your "
+            "changes and commits there, not in the repository's own checkout. When the task is done "
+            "the worktree is removed and the branch stays."
+        )
+
+    async def release_worktree(self, rec: SessionRecord) -> bool:
+        """Remove a finished task's worktree, keeping its branch (task_worktree.release).
+        True when it is gone."""
+        if not rec.worktree_root:
+            return True
+        from agents.claude_code.runner import task_worktree
+        gone = await asyncio.to_thread(task_worktree.release, rec.worktree_root, rec.worktree_repo)
+        if gone:
+            rec.worktree = rec.worktree_root = ""
+            self._save_registry()
+        return gone
+
+    def _work_dirs(self, rec: SessionRecord, pol: PersonaPolicy) -> list[str]:
+        return [rec.worktree or pol.work_dir, *pol.extra_dirs]
+
+    def _write_guide(self, cwd: str, rec: SessionRecord, pol: PersonaPolicy) -> None:
+        folders.write_session_guide(pathlib.Path(cwd), self._work_dirs(rec, pol),
+                                    rec.worktree_note if rec.worktree else "")
+
     def session_cwd(self, rec: SessionRecord) -> str:
         """The folder a session runs in, which is also where Claude Code
         keeps its transcript: <Society AI folder>/.sessions/<sender>/<agent>,
@@ -537,7 +600,13 @@ class SessionManager:
             return rec.cwd
         pol = self.policy(rec.persona)
         sender = rec.sender_group or pol.owner_label
-        return str(folders.session_dir(sender, rec.persona, pol.display_name))
+        path = folders.session_dir(sender, rec.persona, pol.display_name)
+        if rec.worktree:
+            # Its own folder, so its guide names its worktree without misleading the
+            # agent's other sessions; still under the group repo, so same sidebar group.
+            path = path / "tasks" / folders.folder_name(rec.task_key, "task")
+            path.mkdir(parents=True, exist_ok=True)
+        return str(path)
 
     def _session_flags(self, rec: SessionRecord, pol: PersonaPolicy, resume: bool) -> list[str]:
         # Fresh launch sets the session id with --session-id; resume reopens
@@ -556,7 +625,7 @@ class SessionManager:
         with full access to the agent's work folders, whose CLAUDE.md
         instructions still load."""
         cmd = self._session_flags(rec, pol, resume)
-        for d in [pol.work_dir, *pol.extra_dirs]:
+        for d in self._work_dirs(rec, pol):
             cmd += ["--add-dir", d]
         if pol.permission_mode and pol.permission_mode != "default":
             cmd += ["--permission-mode", pol.permission_mode]
@@ -568,7 +637,7 @@ class SessionManager:
         env["SOCIETY_AI_DISPATCHED"] = "1"
         env["CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD"] = "1"
         cwd = self.session_cwd(rec)
-        folders.write_session_guide(pathlib.Path(cwd), [pol.work_dir, *pol.extra_dirs])
+        self._write_guide(cwd, rec, pol)
         return cwd, cmd, env, ()
 
     def _contact_command(self, rec: SessionRecord, pol: PersonaPolicy, resume: bool):
@@ -586,7 +655,7 @@ class SessionManager:
 
         act: the owner's toolset, working in the agent's folders."""
         cmd = self._session_flags(rec, pol, resume)
-        work_dirs = [pol.work_dir, *pol.extra_dirs]
+        work_dirs = self._work_dirs(rec, pol)
         if rec.permission == "act":
             for d in work_dirs:
                 cmd += ["--add-dir", d]
@@ -596,7 +665,7 @@ class SessionManager:
             env["SOCIETY_AI_DISPATCHED"] = "1"
             env["CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD"] = "1"
             cwd = self.session_cwd(rec)
-            folders.write_session_guide(pathlib.Path(cwd), work_dirs)
+            self._write_guide(cwd, rec, pol)
             return cwd, cmd, env, ()
 
         cmd += [

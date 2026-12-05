@@ -183,11 +183,14 @@ Everything below lives on this computer, in the **Society AI folder** (`SOCIETY_
   <agent>/                 the agent's own work folder (its default WORK_DIR)
   .sessions/               hidden: where sessions start
     <you>/<agent>/         your conversations       -> sidebar group "Society-AI-<you>"
+      tasks/<task>/        a task session working in its own worktree (same group)
     <contact>/<agent>/     a contact's conversations -> sidebar group "Society-AI-<contact>"
+  .worktrees/<agent>/<task>/<repo>/   hidden: each task's own git worktree
 ```
 
 - **Grouped by who you talk to.** The Claude Code sidebar (desktop app and claude.ai/code) groups Remote Control sessions by git repository name, so each sender folder under `.sessions` is a git repo with a placeholder remote named `Society-AI-<sender>`. Nothing is ever pushed there and the address does not need to exist. Titles start with the agent's name, since one group can hold several of your agents. Your name comes from `OWNER_NAME`, else your Society AI profile, else your email.
 - **Work folders.** A new agent works in its own folder, `<Society AI folder>/<agent>`, until you grant more with `./connect status` (`WORK_DIR`, `EXTRA_DIRS`). A `CLAUDE.md` in your session folders points the agent at its work folders, whose own `CLAUDE.md` still loads.
+- **A git worktree per task.** When the agent's `WORK_DIR` is in a git repository, each task it works on (as assignee or reviewer) gets its own worktree of that repository, on a branch named after the task (`task/SAI-12`), in place of `WORK_DIR`. Several agents, or several tasks of one agent, in the same repository then never share a working tree or an index, and your own checkout is never switched. A reviewer whose task's branch is checked out by the assignee gets a detached copy of it. When the task is done, cancelled or failed, its worktree is removed and the branch stays; a worktree with uncommitted changes, or with detached commits no branch has, is kept. A session that started before this keeps working in `WORK_DIR`.
 - **Open sessions are listed; closed ones are not.** A session is closed after `IDLE_REAP_MINUTES` (15) idle, or when the agent has `MAX_CONCURRENT` (10) open and needs room. Each open session is a Claude Code process of about 300 MB.
 - **Closed is not lost.** The next message in that conversation reopens the same session with its history, under the same sidebar entry. The bridge remembers which conversation belongs to which session across restarts (`sessions.json` in its state folder). `./connect status` lists recent closed sessions with a **Reopen** button.
 - **Recording.** Your own sessions are recorded to your Society AI account (`MIRROR`). Conversations with contacts are **not**, unless you turn on `MIRROR_CONTACTS`: by default they stay on this computer.

@@ -295,6 +295,9 @@ AGENT_STATUS_HEADER = "X-Society-Agent-Status"
 
 _http_client: httpx.AsyncClient | None = None
 
+# How often closed task sessions' worktrees are checked against their task (task_worktree).
+WORKTREE_SWEEP_S = 30 * 60
+
 
 def _upload_answer(content: Any) -> dict:
     """The JSON an upload_file call answered with, from its transcript tool_result. core/mcp_server.py
@@ -1301,6 +1304,9 @@ class Bridge:
                             attachments=attachments,
                             inbox_chat=inbox_chat,
                             agent_task_id=agent_task_id if kind == "task_assigned" else None,
+                            task_identifier=(
+                                (frame or {}).get("task_identifier") if kind == "task_assigned" else None
+                            ),
                         )
                     elif not sender.is_owner:
                         # The one-shot spawn path (session mode off, or the
@@ -1989,9 +1995,58 @@ class Bridge:
 
     async def _on_session_reap(self, rec) -> None:
         """SessionManager reap callback: ship the final transcript delta and
-        flip the platform mirror to 'ended'."""
+        flip the platform mirror to 'ended', and remove the worktree of a task
+        that is finished."""
         if self._shipper is not None:
             await self._shipper.ship(rec.session_id, status="ended")
+        await self._release_finished_worktree(rec)
+
+    async def _agent_task_status(self, agent_task_id: str) -> str | None:
+        """The board task's status, or None when it cannot be read (gone, or no answer)."""
+        if not _UUID_RE.match(agent_task_id or ""):
+            return None
+        try:
+            resp = await _get_http_client().get(
+                f"{self.ctx.api_url}/api/v1/agent-tasks/{agent_task_id}",
+                headers={"Authorization": f"Bearer {self.ctx.token}"},
+            )
+        except httpx.HTTPError as e:
+            logger.debug("Could not read task %s: %s", agent_task_id, e)
+            return None
+        if resp.status_code != 200:
+            return None
+        try:
+            status = resp.json().get("status")
+        except ValueError:
+            return None
+        return status.lower() if isinstance(status, str) else None
+
+    async def _release_finished_worktree(self, rec) -> None:
+        """Remove a closed task session's worktree once its task is finished (branch kept).
+        A task that cannot be read keeps its worktree. Never raises."""
+        from agents.claude_code.runner.task_worktree import FINISHED_STATUSES
+        if not getattr(rec, "worktree_root", "") or rec.state == "ready":
+            return
+        try:
+            if await self._agent_task_status(rec.agent_task_id) in FINISHED_STATUSES:
+                await self._session_mgr.release_worktree(rec)
+        except Exception:
+            logger.exception("Could not release the worktree of task %s", rec.agent_task_id)
+
+    async def _worktree_sweep_loop(self) -> None:
+        """Every WORKTREE_SWEEP_S, remove the worktrees of closed task sessions whose task has
+        finished since: a task is usually closed by its reviewer after its session went idle."""
+        delay = 60  # first soon after start: tasks may have finished while the bridge was down
+        while True:
+            try:
+                await asyncio.sleep(delay)
+                delay = WORKTREE_SWEEP_S
+                for rec in self._session_mgr.records():
+                    await self._release_finished_worktree(rec)
+            except asyncio.CancelledError:
+                return
+            except Exception:
+                logger.exception("worktree sweep error")
 
     async def _mirror_retry_loop(self) -> None:
         """Re-ship mirror batches whose status flip failed (network blip at
@@ -2783,6 +2838,7 @@ class Bridge:
         attachments: list[Attachment] | None = None,
         inbox_chat: str = "",
         agent_task_id: str | None = None,
+        task_identifier: str | None = None,
     ) -> None:
         """Dispatch a work item into a persistent session and wait for its
         reply, then complete the A2A task. The event_id we send IS the A2A
@@ -2854,6 +2910,9 @@ class Bridge:
                 # The owner's chat this message came from is where the
                 # session's actions happen (System of Record).
                 chat_id=delivery_chat_id or "",
+                # Task work gets the task's own git worktree (task_worktree).
+                agent_task_id=agent_task_id or "",
+                task_key=str(task_identifier or ""),
             )
         except Exception as e:
             logger.exception("Session launch failed for %s", work_item_key)
@@ -3082,6 +3141,7 @@ class Bridge:
                     # Retry parked mirror flips: immediately (catches flips
                     # dropped before a restart) and every 2 minutes.
                     asyncio.ensure_future(self._mirror_retry_loop())
+                asyncio.ensure_future(self._worktree_sweep_loop())
                 from core.policy import fetch_platform_policy, apply_platform, apply_local_env
                 fetched = await fetch_platform_policy(
                     self.ctx.api_url, self.ctx.token, self.ctx.name
