@@ -482,6 +482,7 @@ All configuration is via environment variables (set in `.env`):
 | `SANDBOX_NAME` | No | `society-ai-agent` | Sandbox name (secured mode) |
 | `SANDBOX_BASE_IMAGE` | No | `claude` | OpenShell base image (secured mode) |
 | `SANDBOX_TIMEOUT` | No | `600` | Per-task timeout, seconds (secured mode) |
+| `TURN_MAX_S` | No | `21600` | Longest a session's turn is waited for, seconds. A turn is waited for until it ends (its session is checked every 10 minutes); only past this is it reported as still working |
 
 ## Secured Mode (OpenShell)
 

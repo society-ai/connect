@@ -17,6 +17,7 @@ Env vars (see config.py for full validation):
     EXECUTION_MODE        — "standard" (direct) or "secured" (OpenShell sandbox)
     SANDBOX_NAME          — Sandbox name (default: society-ai-agent)
     SANDBOX_TIMEOUT       — Per-task timeout in seconds (default: 600)
+    TURN_MAX_S            — Longest a session's turn is waited for, seconds (default: 21600)
     MAX_RESULT_CHARS      — Result truncation cap (default: 16000)
 """
 
@@ -109,6 +110,10 @@ MAX_TRACKED_SESSIONS = 1000  # cap history/lock maps to prevent memory leak
 MAX_CHAT_HISTORY_TURNS = 10  # how many (user, assistant) pairs we keep per task
 MAX_HISTORY_CHARS_PER_TURN = 8000  # per-side trim before stuffing into the next prompt
 MAX_RESULT_CHARS = max(1000, int(os.getenv("MAX_RESULT_CHARS", "16000")))
+# A session's turn is waited for until it ends (a long coding turn takes as long as it takes),
+# checking every TURN_CHECK_S that its session is still running, and at most TURN_MAX_S in all.
+TURN_MAX_S = max(60, int(os.getenv("TURN_MAX_S", str(6 * 3600))))
+TURN_CHECK_S = 600.0
 TOOL_CONCURRENCY_RETRIES = 5  # retries when Claude API returns 400 for tool concurrency
 TOOL_CONCURRENCY_BASE_DELAY = 3  # seconds between retries
 JWT_EXCHANGE_TIMEOUT = 15
@@ -3034,28 +3039,7 @@ class Bridge:
                     exit_code=1,
                 )
                 return
-            # Wait for the turn, but keep an eye on the transcript while we
-            # do. Claude Code reports its own failures (expired login, rate
-            # limit) as an entry no Stop hook follows, so waiting on the
-            # future alone burns the entire timeout and answers with silence.
-            # Shielded so a poll timeout never cancels the real future.
-            deadline = loop.time() + timeout_s
-            reported: Optional[str] = None
-            text = None
-            while True:
-                remaining = deadline - loop.time()
-                if remaining <= 0:
-                    break
-                try:
-                    text = await asyncio.wait_for(
-                        asyncio.shield(fut),
-                        timeout=min(self.API_ERROR_POLL_S, remaining),
-                    )
-                    break
-                except asyncio.TimeoutError:
-                    reported = self._turn_api_error(work_dir, rec.session_id, task_id)
-                    if reported:
-                        break
+            text, reported, outcome = await self._await_turn(fut, rec, work_dir, task_id)
 
             # What the turn used, whatever it ended with (the tokens were spent either way).
             usage = self._turn_usage(work_dir, rec.session_id, task_id, agent_task_id, rec.chat_id)
@@ -3070,21 +3054,20 @@ class Bridge:
                 return
 
             if text is None:
-                # The turn never ended: still working past the limit, or the
-                # Stop hook never fired. Fall back to whatever the session
-                # has written so far rather than discarding a real answer.
-                text, _ = self._turn_reply(work_dir, rec.session_id, task_id)
-                if text:
-                    logger.warning(
-                        "Task %s timed out; returning %d chars written so far",
-                        task_id, len(text),
-                    )
+                # The turn never ended: its session stopped, or it is still working after
+                # TURN_MAX_S. Say which, with whatever the session has written so far.
+                so_far, _ = self._turn_reply(work_dir, rec.session_id, task_id)
+                if outcome == "ended":
+                    note = "The agent's session stopped before it replied."
                 else:
-                    await self._send_task_complete(
-                        task_id, "The agent did not finish within the time limit.",
-                        exit_code=1, usage=usage,
-                    )
+                    waited = (f"{TURN_MAX_S // 3600} hours" if TURN_MAX_S >= 7200
+                              else f"{TURN_MAX_S // 60} minutes")
+                    note = f"The agent is still working after {waited}; its reply will not come here."
+                logger.warning("Task %s: %s (%d chars written so far)", task_id, note, len(so_far or ""))
+                if not so_far:
+                    await self._send_task_complete(task_id, note, exit_code=1, usage=usage)
                     return
+                text = f"{so_far}\n\n({note} Above is what it wrote until then.)"
             if sender is not None and sender.session:
                 # What the agent writes in a long-lived session (the Lead's updates, a
                 # group chat) is for its own context; it acts through tools, in a
@@ -3108,6 +3091,41 @@ class Bridge:
             # blocks task completion, and failures only log.
             if self._shipper is not None:
                 asyncio.ensure_future(self._shipper.ship(rec.session_id))
+
+    async def _await_turn(self, fut: asyncio.Future, rec, work_dir: str, task_id: str):
+        """Wait for a session's turn to end: ``(text, reported, outcome)``.
+
+        A turn is waited for as long as it runs (company-lab.md G13): a long coding
+        turn is not cut off and reported as unfinished. Every API_ERROR_POLL_S the
+        transcript is read for a failure Claude Code reports instead of replying
+        (expired login, rate limit: no Stop hook follows those); every TURN_CHECK_S
+        the session is checked to still be running. ``outcome``: ``replied`` (text),
+        ``error`` (reported), ``ended`` (its session stopped) or ``still_working``
+        (TURN_MAX_S passed). Shielded, so a poll never cancels the real future."""
+        loop = asyncio.get_event_loop()
+        start = loop.time()
+        next_check = start + TURN_CHECK_S
+        while True:
+            now = loop.time()
+            if now - start >= TURN_MAX_S:
+                return None, None, "still_working"
+            try:
+                text = await asyncio.wait_for(
+                    asyncio.shield(fut),
+                    timeout=max(0.01, min(self.API_ERROR_POLL_S, TURN_MAX_S - (now - start))),
+                )
+                return text, None, "replied"
+            except asyncio.TimeoutError:
+                pass
+            reported = self._turn_api_error(work_dir, rec.session_id, task_id)
+            if reported:
+                return None, reported, "error"
+            if loop.time() >= next_check:
+                next_check = loop.time() + TURN_CHECK_S
+                if not await self._session_mgr._tmux_alive(rec.tmux_name):
+                    return None, None, "ended"
+                logger.info("Task %s: turn still running after %.0fs; waiting for it",
+                            task_id, loop.time() - start)
 
     # -- Main loop -----------------------------------------------------------
 
