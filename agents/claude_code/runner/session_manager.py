@@ -315,6 +315,9 @@ class SessionManager:
                     self.set_chat(work_item_key, chat_id)
                     if rec.background and not background:
                         await self._enable_remote_control(rec)
+                    if rec.worktree_root:
+                        # A reviewer's copy follows the branch on each new dispatch (a re-review).
+                        await self._ensure_worktree(rec, self.policy(persona))
                     return rec
                 logger.info("Permissions for %s changed (%s -> %s); relaunching",
                             work_item_key[:40], rec.permission, permission)
@@ -566,6 +569,9 @@ class SessionManager:
             f"This task works in its own git worktree, `{wt.path}`, a copy of branch `{wt.branch}` "
             "that another session of the task holds. Read it to review the work; if you must change "
             "something, commit on a new branch."
+            + (f" It holds changes of your own, so it was left at an older commit than `{wt.branch}`: "
+               f"`git log HEAD..{wt.branch}` shows what is new." if wt.behind else
+               " It is moved to the branch's latest commit each time you are sent the task again.")
             if wt.detached else
             f"This task works in its own git worktree, `{wt.path}`, on branch `{wt.branch}`. Make your "
             "changes and commits there, not in the repository's own checkout. When the task is done "

@@ -10,7 +10,13 @@ repository, so the owner's checkout never shows it as untracked files.
 
 A second session on the same task (its reviewer) finds the branch checked out
 in the first one's worktree, and gets a detached copy of the branch instead:
-it sees the work and cannot move the branch.
+it sees the work and cannot move the branch. Each time it is used again (a
+re-review after a rejection) the copy moves to the branch's latest commit,
+unless it holds changes of its own, which are never thrown away.
+
+A new task branch starts from the commit the repository's own checkout is on.
+Agents whose work folders are different clones do not share branches: one
+sees another's task branch only once it is pushed and fetched.
 
 When the task is finished the worktree is removed, the branch kept. A worktree
 with uncommitted changes, or a detached one holding commits no branch has, is
@@ -48,6 +54,8 @@ class TaskWorktree:
     repo: str        # the repository it belongs to
     branch: str
     detached: bool   # a copy of the branch held by another session
+    # A detached copy left at an older commit than the branch: it holds changes of its own.
+    behind: bool = False
 
 
 def _git(cwd: str, *args: str) -> subprocess.CompletedProcess:
@@ -114,7 +122,10 @@ def ensure(work_dir: str, persona: str, task_key: str) -> Optional[TaskWorktree]
     try:
         if _is_worktree_of(root, repo):
             head = _git(str(root), "symbolic-ref", "--quiet", "--short", "HEAD").stdout.strip()
-            return TaskWorktree(path, str(root), repo, branch, detached=head != branch)
+            if head == branch:
+                return TaskWorktree(path, str(root), repo, branch, detached=False)
+            return TaskWorktree(path, str(root), repo, branch, detached=True,
+                                behind=not _to_branch_tip(str(root), branch))
         if root.exists() and not any(root.iterdir()):
             root.rmdir()
         root.parent.mkdir(parents=True, exist_ok=True)
@@ -137,6 +148,25 @@ def ensure(work_dir: str, persona: str, task_key: str) -> Optional[TaskWorktree]
         return None
     logger.info("Task %s works in worktree %s (%s%s)", task_key, root, branch, ", detached" if detached else "")
     return TaskWorktree(path, str(root), repo, branch, detached)
+
+
+def _to_branch_tip(root: str, branch: str) -> bool:
+    """Move a detached copy to the branch's latest commit, so a reviewer reads the work as
+    it is now. False (left where it is) when it has uncommitted changes or commits no branch
+    has: those are its own and stay."""
+    tip = _git(root, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}")
+    if tip.returncode != 0 or _git(root, "rev-parse", "HEAD").stdout.strip() == tip.stdout.strip():
+        return True
+    if _git(root, "status", "--porcelain").stdout.strip():
+        logger.info("Copy %s not moved to %s: it has uncommitted changes", root, branch)
+        return False
+    if not _git(root, "for-each-ref", "--contains", "HEAD", "refs/heads").stdout.strip():
+        logger.info("Copy %s not moved to %s: its commits are on no branch", root, branch)
+        return False
+    out = _git(root, "checkout", "--quiet", "--detach", f"refs/heads/{branch}")
+    if out.returncode != 0:
+        logger.warning("Copy %s not moved to %s: %s", root, branch, out.stderr.strip()[:300])
+    return out.returncode == 0
 
 
 def release(root: str, repo: str) -> bool:

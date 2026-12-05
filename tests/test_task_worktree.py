@@ -96,6 +96,38 @@ class EachTaskItsOwnBranch(Repo):
         self.assertTrue((pathlib.Path(review.path) / "fix.txt").exists())
         self.assertEqual(git(doer.root, "symbolic-ref", "--short", "HEAD"), "task/SAI-7")
 
+    def test_a_re_review_moves_the_reviewers_copy_to_the_branch_tip(self):
+        doer = task_worktree.ensure(str(self.repo), "fixer", "SAI-7")
+        commit(doer.path, "fix.txt")
+        first = task_worktree.ensure(str(self.repo), "reviewer", "SAI-7")
+        commit(doer.path, "fix-after-review.txt")  # the reviewer rejected; the fixer fixed
+        again = task_worktree.ensure(str(self.repo), "reviewer", "SAI-7")
+        self.assertEqual(again.root, first.root)
+        self.assertTrue(again.detached)
+        self.assertFalse(again.behind)
+        self.assertEqual(git(again.root, "rev-parse", "HEAD"), git(self.repo, "rev-parse", "task/SAI-7"))
+        self.assertTrue((pathlib.Path(again.path) / "fix-after-review.txt").exists())
+        self.assertEqual(git(doer.root, "symbolic-ref", "--short", "HEAD"), "task/SAI-7")
+
+    def test_a_reviewers_copy_with_its_own_changes_stays_where_it_is(self):
+        doer = task_worktree.ensure(str(self.repo), "fixer", "SAI-7")
+        commit(doer.path, "fix.txt")
+        review = task_worktree.ensure(str(self.repo), "reviewer", "SAI-7")
+        old_head = git(review.root, "rev-parse", "HEAD")
+        (pathlib.Path(review.root) / "notes.txt").write_text("my review notes")
+        commit(doer.path, "fix-after-review.txt")
+        again = task_worktree.ensure(str(self.repo), "reviewer", "SAI-7")
+        self.assertTrue(again.behind)
+        self.assertEqual(git(again.root, "rev-parse", "HEAD"), old_head)
+        self.assertEqual((pathlib.Path(again.root) / "notes.txt").read_text(), "my review notes")
+
+        # Its own commits on no branch are kept too.
+        os.remove(pathlib.Path(again.root) / "notes.txt")
+        commit(again.root, "reviewer-try.txt")
+        own = git(again.root, "rev-parse", "HEAD")
+        self.assertTrue(task_worktree.ensure(str(self.repo), "reviewer", "SAI-7").behind)
+        self.assertEqual(git(again.root, "rev-parse", "HEAD"), own)
+
     def test_a_work_folder_inside_the_repo_maps_into_the_worktree(self):
         (self.repo / "web").mkdir()
         commit(self.repo, "web/index.html")
@@ -201,6 +233,20 @@ class TaskSessions(Repo):
         rec.cwd = str(self.tmp / "its-session-folder")
         asyncio.run(self.mgr._ensure_worktree(rec, self.pol))
         self.assertTrue(os.path.isdir(rec.worktree))
+
+    def test_a_live_reviewer_session_sent_the_task_again_reads_the_latest_work(self):
+        doer = task_worktree.ensure(str(self.repo), "fixer", "SAI-35")
+        commit(doer.path, "fix.txt")
+        rec = self.rec(TASK, "SAI-35")
+        asyncio.run(self.mgr._ensure_worktree(rec, self.pol))
+        self.assertIn("moved to the branch's latest commit", rec.worktree_note)
+        rec.state = "ready"
+        self.mgr._sessions[TASK] = rec
+        commit(doer.path, "fix-after-review.txt")  # rejected, fixed, sent to review again
+        with mock.patch.object(self.mgr, "_tmux_alive", mock.AsyncMock(return_value=True)):
+            same = asyncio.run(self.mgr.ensure_session(TASK, "agent-x1", agent_task_id=TASK, task_key="SAI-35"))
+        self.assertIs(same, rec)
+        self.assertEqual(git(rec.worktree_root, "rev-parse", "HEAD"), git(self.repo, "rev-parse", "task/SAI-35"))
 
 
 class BridgeRelease(unittest.TestCase):
