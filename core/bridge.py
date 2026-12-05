@@ -1300,6 +1300,7 @@ class Bridge:
                             delivery_chat_id=delivery_chat_id,
                             attachments=attachments,
                             inbox_chat=inbox_chat,
+                            agent_task_id=agent_task_id if kind == "task_assigned" else None,
                         )
                     elif not sender.is_owner:
                         # The one-shot spawn path (session mode off, or the
@@ -1912,9 +1913,10 @@ class Bridge:
         )
 
     async def _send_task_complete(self, task_id: str, result_text: str, exit_code: int = 0,
-                                  files: list[dict] | None = None):
+                                  files: list[dict] | None = None, usage: dict | None = None):
         """Send task.complete to the hub. `files` are file parts (_turn_files) sent after the text: the
-        router keeps the ones the agent may open and shares them with the person who asked.
+        router keeps the ones the agent may open and shares them with the person who asked. `usage` is
+        the turn's tokens per model (_turn_usage): Society AI records it for the session and the task.
 
         Long results are truncated to MAX_RESULT_CHARS; we log the original
         length so a missing tail can be diagnosed from the bridge logs.
@@ -1943,9 +1945,31 @@ class Bridge:
                     },
                 },
                 "final": True,
+                **({"usage": usage} if usage else {}),
             },
             msg_id=self._next_id(),
         )
+
+    @staticmethod
+    def _turn_usage(cwd: str, session_id: str, event_id: str, agent_task_id: str | None,
+                    chat_id: str | None) -> dict | None:
+        """The usage block of task.complete: the turn's tokens per model (turn_usage), the session, and
+        the board task it worked on. None when the turn used nothing we can read. Never raises."""
+        from agents.claude_code.runner.turn_usage import turn_usage
+
+        try:
+            models = turn_usage(cwd, session_id, event_id)
+        except Exception:
+            logger.exception("Could not read the token usage of task %s", event_id)
+            return None
+        if not models:
+            return None
+        block: dict = {"models": models, "claude_session_id": session_id}
+        if agent_task_id:
+            block["agent_task_id"] = agent_task_id
+        if chat_id:
+            block["chat_id"] = chat_id
+        return block
 
     # -- Session-mode dispatch (v0.7) ----------------------------------------
 
@@ -2758,6 +2782,7 @@ class Bridge:
         delivery_chat_id: str | None = None,
         attachments: list[Attachment] | None = None,
         inbox_chat: str = "",
+        agent_task_id: str | None = None,
     ) -> None:
         """Dispatch a work item into a persistent session and wait for its
         reply, then complete the A2A task. The event_id we send IS the A2A
@@ -2973,13 +2998,15 @@ class Bridge:
                     if reported:
                         break
 
+            # What the turn used, whatever it ended with (the tokens were spent either way).
+            usage = self._turn_usage(work_dir, rec.session_id, task_id, agent_task_id, rec.chat_id)
             if reported and text is None:
                 logger.error(
                     "Task %s: Claude Code reported an error instead of replying: %s",
                     task_id, reported,
                 )
                 await self._send_task_complete(
-                    task_id, self._explain_api_error(reported), exit_code=1,
+                    task_id, self._explain_api_error(reported), exit_code=1, usage=usage,
                 )
                 return
 
@@ -2996,7 +3023,7 @@ class Bridge:
                 else:
                     await self._send_task_complete(
                         task_id, "The agent did not finish within the time limit.",
-                        exit_code=1,
+                        exit_code=1, usage=usage,
                     )
                     return
             if sender is not None and sender.session:
@@ -3009,7 +3036,8 @@ class Bridge:
             # contact: a file uploaded for the owner during that turn must never reach someone else.
             files = (self._turn_files(work_dir, rec.session_id, task_id)
                      if sender is None or (sender.is_owner and not sender.session) else [])
-            await self._send_task_complete(task_id, text or "(no reply)", exit_code=0, files=files)
+            await self._send_task_complete(task_id, text or "(no reply)", exit_code=0, files=files,
+                                           usage=usage)
         finally:
             self._pending_session_tasks.pop(task_id, None)
             # Only clear the turn watch if it is still ours: a follow-up
