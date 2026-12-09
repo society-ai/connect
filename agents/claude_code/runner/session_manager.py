@@ -708,14 +708,16 @@ class SessionManager:
                 self._bypass_accepted = True
                 await asyncio.sleep(1.0)
                 continue
-            if "trust" in low and ("yes, i trust" in low or "do you trust" in low):
+            if _is_trust_prompt(low):
                 # The highlighted default is "No, exit" (in --restricted mode,
-                # and in normal mode since CLI 2.1.29x). Enter on it ends the
-                # session, so confirm only once the cursor is on "trust": a key
-                # sent before the TUI accepts input is dropped, so move, then
-                # look again on the next pass rather than pressing Enter blind.
+                # and in normal mode since CLI 2.1.29x), or "No, start without
+                # it" for an --add-dir folder (CLI 2.1.33x). Enter on it ends
+                # the session or drops the agent's workspace, so confirm only
+                # once the cursor is on the yes option: a key sent before the
+                # TUI accepts input is dropped, so move, then look again on the
+                # next pass rather than pressing Enter blind.
                 cursor = next((ln for ln in pane.splitlines() if "❯" in ln), "").lower()
-                if "trust" in cursor:
+                if "yes," in cursor:
                     await self._tmux_send(tmux_name, "", enter=True)
                     await asyncio.sleep(1.0)
                 else:
@@ -896,6 +898,17 @@ class SessionManager:
 
 
 # -- helpers ------------------------------------------------------------------
+
+def _is_trust_prompt(low: str) -> bool:
+    """Is the (lowercased) pane a folder-trust prompt? Its wording changes
+    between CLI versions: "Yes, I trust this folder" until 2.1.33x, then
+    "Yes, add it" both for the working folder and for each --add-dir folder
+    ("Adding a new directory"). Missing a new wording leaves the session on
+    the prompt until the 2-minute startup gate fails the dispatch."""
+    if "trust" not in low:
+        return False
+    return "yes, i trust" in low or "do you trust" in low or "yes, add it" in low
+
 
 def _shq(s: str) -> str:
     return "'" + s.replace("'", "'\\''") + "'"
