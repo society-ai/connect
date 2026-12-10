@@ -816,6 +816,9 @@ class Bridge:
         # claude session id -> set when that session's turn ends (Stop hook),
         # for replies carried into sessions started in Claude Code.
         self._direct_turn_events: dict[str, asyncio.Event] = {}
+        # Dispatch -> what its turn ran with (SAI-53): the role and skill versions in effect and
+        # whether the session was sent its standing blocks this turn. Sent on its task.complete.
+        self._turn_context: dict[str, dict] = {}
         # Inbox item id -> {dispatch: its wait} for the dispatches waiting for their task's working
         # session, open in Claude Code (SAI-47): the owner's answer to the item resolves them all.
         self._session_holds: dict[str, dict[str, asyncio.Future]] = {}
@@ -1379,6 +1382,8 @@ class Bridge:
                             working_session_known="working_session" in metadata,
                             owner_choice=owner_choice,
                             history_through=metadata.get("task_history_through"),
+                            # The role and skill versions in effect (SAI-53), reported with the reply.
+                            versions=(frame or {}).get("versions"),
                         )
                     elif not sender.is_owner:
                         # The one-shot spawn path (session mode off, or the
@@ -2239,6 +2244,7 @@ class Bridge:
         TODO: when upload_file is wired up, upload long results to the
         artifact store and replace with a short link instead of truncating.
         """
+        context = self._turn_context.pop(task_id, None)
         original_len = len(result_text or "")
         if original_len > MAX_RESULT_CHARS:
             logger.warning(
@@ -2262,6 +2268,7 @@ class Bridge:
                 },
                 "final": True,
                 **({"usage": usage} if usage else {}),
+                **({"context": context} if context else {}),
             },
             msg_id=self._next_id(),
         )
@@ -3170,6 +3177,7 @@ class Bridge:
         working_session_known: bool = False,
         owner_choice: str | None = None,
         history_through: str | None = None,
+        versions: dict | None = None,
     ) -> None:
         """Dispatch a work item into a persistent session and wait for its
         reply, then complete the A2A task. The event_id we send IS the A2A
@@ -3313,10 +3321,17 @@ class Bridge:
         # them in their transcript, so re-sending is pure token waste.
         # Instruction edits therefore land on the next new session, not
         # mid-conversation, which is the intended behaviour.
+        standing_sent = False
         if getattr(rec, "fresh_launch", False):
             preamble = "\n\n".join(p for p in (protocol_text, standing_text) if p)
             if preamble:
                 content = preamble + "\n\n" + content
+                standing_sent = bool(standing_text)
+        if isinstance(versions, dict) and versions:
+            # A warm session saw the role and its skills list at launch, not now: Society AI records
+            # the versions in effect with whether they were sent this turn (SAI-53).
+            self._turn_context[task_id] = {"versions": versions, "standing_sent": standing_sent,
+                                           "claude_session_id": rec.session_id}
 
         # Register the session for transcript mirroring, linked to the work
         # item that caused it. 'task' = a real platform task (agent_task_id);

@@ -159,6 +159,7 @@ class TurnFiles(TurnReply):
 
         b.send_rpc = send_rpc
         b._next_id = lambda: 1
+        b._turn_context = {}  # set in __init__, which this test skips
         part = {"type": "file", "file": {"name": "a.png", "mimeType": "image/png", "uri": "artifact:x"},
                 "metadata": {"artifact_id": "x"}}
         asyncio.run(b._send_task_complete("t1", "Done.", files=[part]))
