@@ -131,7 +131,7 @@ HTTP_FETCH_TIMEOUT = 30
 # transcript and re-sending them every dispatch is pure token waste.
 # Everything else (notably 'process') is per-event and always rendered.
 # Unknown kinds render every time — a new kind must never go silently missing.
-STANDING_BLOCK_KINDS = frozenset({"identity", "scope", "activity", "history"})
+STANDING_BLOCK_KINDS = frozenset({"identity", "scope", "activity", "history", "skills"})
 # How much of a session transcript to scan when confirming channel delivery.
 # The event we are looking for was pushed seconds ago, so it is always in the
 # tail; a resumed session's full transcript can be megabytes.
