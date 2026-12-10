@@ -258,6 +258,26 @@ class TestRunner(unittest.TestCase):
         # Mirrored by the bridge that started it, not adopted as a direct session.
         self.assertFalse(self.runner._state["sessions"]["s1"]["mirrored"])
 
+    def bridge_task_session(self, kind="task_assigned"):
+        (st.SOCIETY_CACHE / "sessions.json").write_text(json.dumps({"sessions": [{
+            "session_id": "s1", "persona": "jenkins",
+            "title": "Jenkins: Task SAI-34: Roles: position and team instructions at dispat",
+        }]}))
+        write_transcript(self.transcript, [rec(
+            "user", f'<channel source="society-ai-channel" event_id="5285309e-b5dc-4b17-aed5-6db31ba426a3" '
+                    f'kind="{kind}">\n[Platform protocol]\nWork on the task.',
+        )] + TRANSCRIPT[1:])
+        self.responses = [(201, {"tracker": {"id": "t1", "version": 0, "origin": "society_ai"}}), (200, {})]
+        self.run_job()
+        return self.calls[0][2]["title"]
+
+    def test_a_task_session_is_titled_with_its_task(self):
+        """SAI-51: titled from the channel tag, cut before its kind, the app said "Wake from Society AI"."""
+        self.assertEqual(self.bridge_task_session(), "Task SAI-34: Roles: position and team instructions at dispat")
+
+    def test_other_bridge_sessions_keep_their_first_line(self):
+        self.assertTrue(self.bridge_task_session(kind="trigger").startswith('<channel source="society-ai-channel"'))
+
     def test_each_accounts_own_setting_decides(self):
         self.searchpro_session()
         self.runner._configs["searchpro"] = (time.monotonic(), {"tracking": False})

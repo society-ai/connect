@@ -289,6 +289,26 @@ def bridge_session(session_id: str) -> Optional[dict]:
     return None
 
 
+_CHANNEL_KIND_RE = re.compile(r'^<channel\b[^>]*\bkind="([^"]*)"')
+
+
+def _task_session_title(session_id: str, first_prompt: Optional[str]) -> Optional[str]:
+    """A task session's title: the task, as the bridge titled the session from its dispatch ("Task SAI-34:
+    <its title>"), without the bridge's "<agent>: " prefix. Its first prompt is a channel tag
+    (`<channel ... kind="task_assigned">`), which cut to a title said nothing, so the app called the
+    session "Wake from Society AI" (SAI-51). None for any other session."""
+    match = _CHANNEL_KIND_RE.match((first_prompt or "").lstrip())
+    if not match or match.group(1) != "task_assigned":
+        return None
+    row = bridge_session(session_id) or {}
+    title = str(row.get("title") or "").strip()
+    persona = str(row.get("persona") or "")
+    head, sep, rest = title.partition(": ")
+    if sep and persona and head.lower() == persona.lower():
+        title = rest.strip()
+    return title[:120] or None
+
+
 def _is_updates_session(session_id: str) -> bool:
     from core.contacts import UPDATES_SESSION
 
@@ -668,7 +688,10 @@ class SessionTrackerRunner:
         }
         if live and live.get("hostSessionId"):
             body["open_url"] = DESKTOP_LINK.format(host_session_id=live["hostSessionId"])
-        if first_prompt:
+        title = _task_session_title(sid, first_prompt) if origin == "society_ai" else None
+        if title:
+            body["title"] = title
+        elif first_prompt:
             body["title"] = first_prompt.splitlines()[0][:60]
         body = {k: v for k, v in body.items() if v is not None}
         # For the owner's skip folders written as ~/...; not stored.
