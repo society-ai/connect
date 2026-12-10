@@ -177,9 +177,11 @@ class SessionRecord:
     worktree_note: str = ""            # what its folder guide says about it
     model: str = ""                    # the agent's model and effort on Society AI
     effort: str = ""                   # when it last launched ("" = Claude Code's default)
-    linked: bool = False               # reported to Society AI as its task's working
-                                       # session (SAI-47): with no working session on a
-                                       # later dispatch, the owner unlinked it
+    linked: Optional[bool] = None      # what Society AI said when it was reported as its
+                                       # task's session (SAI-47): True the working one,
+                                       # False another is; None never reported. Reported,
+                                       # and the task has none on a later dispatch: the
+                                       # owner unlinked it, so a new session starts
 
 # Fields saved to disk; the rest is per-process runtime state.
 _REMEMBERED_FIELDS = (
@@ -280,6 +282,25 @@ class SessionManager:
             self._aliases[alias_key] = canonical_key
             self._save_registry()
 
+    def unalias(self, alias_key: str) -> None:
+        """Stop routing a work-item key into another session (SAI-47: its task was unlinked)."""
+        if self._aliases.pop(alias_key, None) is not None:
+            self._save_registry()
+
+    @staticmethod
+    def task_link_env(rec: "SessionRecord") -> dict:
+        """Only the owner's own sessions name themselves to Society AI on tool calls, so only
+        they can become a task's working session (SAI-47). A wake's or a schedule's session never
+        does (a task it claims gets a session of its own), and a contact's never does: the owner's
+        later work would otherwise run in a session a contact wrote."""
+        if rec.background or rec.permission is not None:
+            return {"SOCIETY_AI_NO_TASK_LINK": "1"}
+        return {}
+
+    def owner_permission_mode(self, persona: str) -> str:
+        """The permission mode this agent's own bridge sessions run with."""
+        return self.policy(persona).permission_mode or "default"
+
     def key_for_session(self, session_id: str) -> Optional[str]:
         """The work item key of this bridge's session with that Claude session id, if any."""
         for key, rec in self._sessions.items():
@@ -297,7 +318,7 @@ class SessionManager:
         rec.session_id = str(uuid.uuid4())
         rec.state = "reaped"
         rec.has_run_once = False
-        rec.linked = False
+        rec.linked = None
         self._save_registry()
 
     def get(self, work_item_key: str) -> Optional[SessionRecord]:
@@ -550,10 +571,7 @@ class SessionManager:
                 "SOCIETY_AI_SESSION_KEY": rec.work_item_key,
                 "SOCIETY_AI_CHANNEL_SOCK": self._hub_sock,
             }
-            if rec.background:
-                # A wake or a schedule never becomes a task's working session: a task it
-                # claims goes to a session of its own (SAI-47).
-                env_set["SOCIETY_AI_NO_TASK_LINK"] = "1"
+        env_set = {**env_set, **self.task_link_env(rec)}
         # Dev-flag loads the channel server during the research preview. A
         # packaged plugin + --channels replaces this post-GA.
         cmd += ["--dangerously-load-development-channels", f"server:{CHANNEL_SERVER_NAME}"]

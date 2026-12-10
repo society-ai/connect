@@ -87,9 +87,10 @@ class DispatchJournal:
                      work_item_key=work_item_key)
 
     def hold(self, task_id: str, *, since: float, inbox_item_id: Optional[str] = None,
-             answered: bool = False) -> None:
-        """The dispatch waits for its task's working session, open in Claude Code."""
-        self._update(task_id, held={"since": since, "inbox_item_id": inbox_item_id, "answered": answered})
+             answered: bool = False, **extra) -> None:
+        """The dispatch waits for its task's working session, open in Claude Code. ``extra``: the
+        task and session it waits for, and the owner's answer when it came before the wait resumed."""
+        self._update(task_id, held={"since": since, "inbox_item_id": inbox_item_id, "answered": answered, **extra})
 
     def _update(self, task_id: str, **fields) -> None:
         entry = self._entries.get(task_id)

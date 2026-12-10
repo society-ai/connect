@@ -9,7 +9,14 @@
   asked once, and approving starts a new session. The wait outlives the
   journal's age limit until the owner answers.
 - The session's MCP server names the session and this machine on tool calls,
-  never from a wake's session and never on the bridge's own calls.
+  never from a wake's or a contact's session and never on the bridge's own calls.
+- Review fixes: a missing working session (Society AI could not say) keeps the
+  task's session; a contact's session is replaced, never resumed; the owner's
+  closed session gets its turn in its own folder only, with this agent's
+  permission mode, one turn at a time, and a failed turn is replaced; one inbox
+  item per task and session, asked again when asking failed; a waiting dispatch
+  is not counted in flight; the owner's answer survives a restart; the task page
+  stops saying a dispatch waits once it is over.
 
 Run: ./venv/bin/python -m unittest tests.test_task_sessions
 """
@@ -41,7 +48,7 @@ def run(coro):
 
 
 def plan(ws=None, **kw):
-    args = dict(own_session_id=None, own_linked=False, ours_key=None, this_machine=HERE,
+    args = dict(own_session_id=None, own_linked=None, ours_key=None, this_machine=HERE,
                 open_elsewhere=False, transcript_found=True)
     args.update(kw)
     return ts.plan(ws, **args)
@@ -56,6 +63,14 @@ class Plan(unittest.TestCase):
 
     def test_after_an_unlink_a_new_session_starts(self):
         self.assertEqual(plan(None, own_session_id="mine", own_linked=True), ts.FRESH)
+        # Reported before, though another session was the working one: still a new one.
+        self.assertEqual(plan(None, own_session_id="mine", own_linked=False), ts.FRESH)
+
+    def test_when_society_ai_could_not_say_the_tasks_session_is_kept(self):
+        self.assertEqual(plan(None, own_session_id="mine", own_linked=True, known=False), ts.OWN)
+
+    def test_a_contacts_session_is_replaced_never_resumed(self):
+        self.assertEqual(plan(self.ws, ours_key="contact-key", ours_owner=False), ts.REPLACE)
 
     def test_its_own_session_is_resumed(self):
         self.assertEqual(plan(self.ws, own_session_id=SID), ts.OWN)
@@ -146,6 +161,27 @@ class SessionHeaders(unittest.TestCase):
         self.assertEqual(chat_context.session_headers(tool_call=True), {})
 
 
+class Folder(unittest.TestCase):
+    def test_the_transcript_must_sit_in_its_own_folders_project(self):
+        cwd = "/Users/me/Coding/A2A/.claude/worktrees/x"
+        here = ts.PROJECTS_DIR / "-Users-me-Coding-A2A--claude-worktrees-x" / f"{SID}.jsonl"
+        self.assertTrue(ts.folder_matches(here, cwd))
+        elsewhere = ts.PROJECTS_DIR / "-Users-me-Coding-other" / f"{SID}.jsonl"
+        self.assertFalse(ts.folder_matches(elsewhere, cwd))
+        long = "/" + "a" * 250
+        self.assertTrue(ts.folder_matches(ts.PROJECTS_DIR / ("-" + "a" * 199 + "-k3y") / "s.jsonl", long))
+
+
+class LinkEnv(unittest.TestCase):
+    def rec(self, **kw):
+        return SessionRecord(work_item_key="k", persona="jenkins", session_id=SID, tmux_name="t", title="x", **kw)
+
+    def test_only_the_owners_own_sessions_name_themselves(self):
+        self.assertEqual(SessionManager.task_link_env(self.rec()), {})
+        for kw in ({"background": True}, {"permission": "act"}, {"permission": "read"}, {"permission": "chat"}):
+            self.assertEqual(SessionManager.task_link_env(self.rec(**kw)), {"SOCIETY_AI_NO_TASK_LINK": "1"}, kw)
+
+
 class Journal(unittest.TestCase):
     def test_a_held_dispatch_outlives_the_age_limit_until_answered(self):
         with tempfile.TemporaryDirectory() as d:
@@ -173,7 +209,8 @@ class Manager(unittest.TestCase):
             self.assertEqual(mgr.key_for_session(SID), TASK)
             run(mgr.restart_fresh(TASK))
             self.assertNotEqual(rec.session_id, SID)
-            self.assertFalse(rec.has_run_once or rec.linked)
+            self.assertFalse(rec.has_run_once)
+            self.assertIsNone(rec.linked)
             self.assertEqual(rec.cwd, d)  # its folder (and worktree) stay
             self.assertIsNone(mgr.key_for_session(SID))
 
@@ -237,8 +274,76 @@ class Hold(unittest.TestCase):
                 self.assertTrue(self.b._take_hold_answer(answer))
                 return await asyncio.wait_for(hold, 1)
 
-        self.assertTrue(run(go()))
+        self.assertEqual(run(go()), ts.FRESH)
         self.b._ask_owner_about_hold.assert_awaited_once()
+
+    def test_two_dispatches_share_one_item_and_only_the_first_starts_the_new_session(self):
+        self.b._ask_owner_about_hold = mock.AsyncMock(return_value="item-1")
+        self.b._journal.accept("t2", None, {"id": "t2"})
+
+        async def go():
+            with mock.patch.object(ts, "HOLD_ASK_S", 0):
+                a = asyncio.create_task(self.b._hold_for_working_session("t1", META, TASK, FRAME))
+                await asyncio.sleep(0.05)
+                b = asyncio.create_task(self.b._hold_for_working_session("t2", META, TASK, FRAME))
+                await asyncio.sleep(0.05)
+                self.assertEqual(self.b._journal.get("t2")["held"]["inbox_item_id"], "item-1")
+                self.b._take_hold_answer({"trigger_reason": "inbox_responded", "inbox_item_id": "item-1",
+                                          "inbox_response": "approved"})
+                return sorted([await asyncio.wait_for(a, 1), await asyncio.wait_for(b, 1)])
+
+        self.assertEqual(run(go()), sorted([ts.FRESH, ts.REPLACE]))
+        self.b._ask_owner_about_hold.assert_awaited_once()
+
+    def test_asking_again_when_asking_failed(self):
+        self.b._ask_owner_about_hold = mock.AsyncMock(side_effect=[None, "item-2"])
+
+        async def go():
+            with mock.patch.object(ts, "HOLD_ASK_S", 0), mock.patch.object(ts, "HOLD_ASK_RETRY_S", 0.02):
+                hold = asyncio.create_task(self.b._hold_for_working_session("t1", META, TASK, FRAME))
+                await asyncio.sleep(0.1)
+                self.assertEqual(self.b._journal.get("t1")["held"]["inbox_item_id"], "item-2")
+                self.open = False
+                return await asyncio.wait_for(hold, 1)
+
+        self.assertIsNone(run(go()))
+        self.assertEqual(self.b._ask_owner_about_hold.await_count, 2)
+
+    def test_a_waiting_dispatch_is_not_in_flight(self):
+        self.b._inflight_dispatches = 1
+        self.b._pending_update = {"latest_version": "9", "reason": "x"}
+        self.b._start_pending_update = mock.Mock()
+
+        async def go():
+            hold = asyncio.create_task(self.b._hold_for_working_session("t1", META, TASK, FRAME))
+            await asyncio.sleep(0.05)
+            self.assertEqual(self.b._inflight_dispatches, 0)
+            self.b._start_pending_update.assert_called_once()
+            self.open = False
+            await asyncio.wait_for(hold, 1)
+
+        run(go())
+        self.assertEqual(self.b._inflight_dispatches, 1)
+
+    def test_an_answer_before_the_wait_resumes_is_kept(self):
+        # After a restart the owner's answer can come before the resumed dispatch reaches its wait.
+        self.b._journal.hold("t1", since=time.time() - 3600, inbox_item_id="item-1",
+                             agent_task_id=TASK, session_id=SID)
+        self.assertTrue(self.b._take_hold_answer({"trigger_reason": "inbox_responded", "inbox_item_id": "item-1",
+                                                  "inbox_response": "approved"}))
+        self.assertEqual(run(self.b._hold_for_working_session("t1", META, TASK, FRAME)), ts.FRESH)
+
+    def test_the_page_stops_saying_it_waits_once_the_dispatch_is_over(self):
+        async def go():
+            hold = asyncio.create_task(self.b._hold_for_working_session("t1", META, TASK, FRAME))
+            await asyncio.sleep(0.05)
+            self.open = False
+            await asyncio.wait_for(hold, 1)
+            self.b._finish_dispatch("t1")  # failed or dropped after the wait
+            await asyncio.sleep(0)
+
+        run(go())
+        self.b._report_task_session.assert_any_await(TASK, SID, waiting=False)
 
     def test_rejecting_keeps_waiting_and_ends_the_exemption(self):
         self.b._ask_owner_about_hold = mock.AsyncMock(return_value="item-1")
@@ -260,7 +365,7 @@ class Hold(unittest.TestCase):
 
     def test_no_wait_for_its_own_session_another_machine_or_a_closed_one(self):
         self.b._session_mgr.key_for_session = mock.Mock(return_value="chat-key")
-        self.assertFalse(run(self.b._hold_for_working_session("t1", META, TASK, FRAME)))
+        self.assertIsNone(run(self.b._hold_for_working_session("t1", META, TASK, FRAME)))
         self.b._session_mgr.key_for_session = mock.Mock(return_value=None)
         other = {"working_session": {"session_id": SID, "machine_id": "elsewhere"}}
         self.assertFalse(run(self.b._hold_for_working_session("t1", other, TASK, FRAME)))
@@ -297,23 +402,68 @@ class Route(unittest.TestCase):
             history_through="2026-12-06T13:00:00+00:00", **kw,
         ))
 
-    def test_the_owners_closed_session_gets_one_turn_in_its_own_folder(self):
+    def owner_session(self, ask, *, folder=None):
         work = pathlib.Path(self._tmp.name) / "work"
-        work.mkdir()
+        work.mkdir(exist_ok=True)
+        transcript = ts.PROJECTS_DIR / (folder or ts.project_dir_name(str(work))) / f"{SID}.jsonl"
         self.b._session_mgr.get = mock.Mock(return_value=None)
         self.b._session_mgr.resolve = mock.Mock(side_effect=lambda k: k)
-        self.b._session_mgr.ensure_session = mock.AsyncMock(side_effect=AssertionError("no launch"))
-        with mock.patch.object(ts, "find_transcript", lambda sid: pathlib.Path("/x.jsonl")), \
+        self.b._session_mgr.owner_permission_mode = mock.Mock(return_value="bypassPermissions")
+        with mock.patch.object(ts, "find_transcript", lambda sid: transcript), \
                 mock.patch.object(ts, "transcript_cwd", lambda path: str(work)), \
-                mock.patch("agents.claude_code.runner.direct_reply.permission_mode", lambda t: "acceptEdits"), \
-                mock.patch("agents.claude_code.runner.direct_reply.ask_closed_session",
-                           mock.AsyncMock(return_value="Done.")) as ask:
-            self.dispatch(working_session={"session_id": SID, "machine_id": HERE})
+                mock.patch("agents.claude_code.runner.direct_reply.ask_closed_session", ask):
+            self.dispatch(working_session={"session_id": SID, "machine_id": HERE}, working_session_known=True)
+        return work
+
+    def test_the_owners_closed_session_gets_one_turn_in_its_own_folder(self):
+        self.b._session_mgr.ensure_session = mock.AsyncMock(side_effect=AssertionError("no launch"))
+        ask = mock.AsyncMock(return_value="Done.")
+        work = self.owner_session(ask)
         session, content, mode, _ = ask.await_args.args
-        self.assertEqual((session.session_id, session.cwd, content, mode), (SID, str(work), "Do the work", "acceptEdits"))
+        # This agent's own permission mode, not the session's.
+        self.assertEqual((session.session_id, session.cwd, content, mode),
+                         (SID, str(work), "Do the work", "bypassPermissions"))
         self.b._report_task_session.assert_awaited_once_with(
             TASK, SID, delivered_through="2026-12-06T13:00:00+00:00")
         self.b._send_task_complete.assert_awaited_once_with("t1", "Done.")
+
+    def test_a_transcript_outside_its_folders_project_is_replaced_not_resumed(self):
+        self.b._session_mgr.ensure_session = mock.AsyncMock(side_effect=RuntimeError("stop here"))
+        ask = mock.AsyncMock(return_value="Done.")
+        self.owner_session(ask, folder="-Users-someone-else")
+        ask.assert_not_awaited()
+        self.assertEqual(self.b._session_mgr.ensure_session.await_args.args[0], TASK)
+
+    def test_a_failed_turn_in_the_owners_session_falls_back_to_a_new_one(self):
+        from agents.claude_code.runner import direct_reply as dr
+
+        self.b._session_mgr.ensure_session = mock.AsyncMock(side_effect=RuntimeError("stop here"))
+        self.owner_session(mock.AsyncMock(side_effect=dr.DirectReplyError("timed out")))
+        self.assertEqual(self.b._session_mgr.ensure_session.await_args.args[0], TASK)
+        # The dispatch is not failed on the turn: it goes on in the new session.
+        self.assertNotIn("timed out", str(self.b._send_task_complete.await_args_list))
+
+    def test_one_turn_at_a_time_in_an_owners_session(self):
+        from agents.claude_code.runner import direct_reply as dr
+
+        running = []
+
+        async def ask(session, content, mode, timeout):
+            running.append(1)
+            self.assertEqual(len(running), 1)
+            await asyncio.sleep(0.02)
+            running.pop()
+            return "ok"
+
+        async def go():
+            ws = ts.WorkingSession(SID, HERE)
+            self.b._session_mgr.owner_permission_mode = mock.Mock(return_value="default")
+            with mock.patch.object(dr, "ask_closed_session", ask):
+                return await asyncio.gather(*(
+                    self.b._task_turn_in_owner_session(t, TASK, ws, self._tmp.name, "x", None) for t in ("a", "b")
+                ))
+
+        self.assertEqual(run(go()), [True, True])
 
     def test_after_an_unlink_the_work_item_starts_a_new_session(self):
         own = SessionRecord(work_item_key=TASK, persona="jenkins", session_id="mine", tmux_name="t",
@@ -322,16 +472,39 @@ class Route(unittest.TestCase):
         self.b._session_mgr.resolve = mock.Mock(side_effect=lambda k: k)
         self.b._session_mgr.restart_fresh = mock.AsyncMock()
         self.b._session_mgr.ensure_session = mock.AsyncMock(side_effect=RuntimeError("stop here"))
-        self.dispatch(working_session=None)
+        self.b._session_mgr.unalias = mock.Mock()
+        self.dispatch(working_session=None, working_session_known=True)
         self.b._session_mgr.restart_fresh.assert_awaited_once_with(TASK)
+        self.b._session_mgr.unalias.assert_called_once_with(TASK)
 
-    def test_another_session_of_this_bridge_takes_the_work(self):
-        self.b._session_mgr.get = mock.Mock(return_value=None)
+    def test_without_word_from_society_ai_the_tasks_session_is_kept(self):
+        own = SessionRecord(work_item_key=TASK, persona="jenkins", session_id="mine", tmux_name="t",
+                            title="x", linked=True)
+        self.b._session_mgr.get = mock.Mock(return_value=own)
+        self.b._session_mgr.resolve = mock.Mock(side_effect=lambda k: k)
+        self.b._session_mgr.restart_fresh = mock.AsyncMock()
+        self.b._session_mgr.ensure_session = mock.AsyncMock(side_effect=RuntimeError("stop here"))
+        self.dispatch(working_session=None, working_session_known=False)
+        self.b._session_mgr.restart_fresh.assert_not_awaited()
+        self.assertEqual(self.b._session_mgr.ensure_session.await_args.args[0], TASK)
+
+    def other_session(self, permission):
+        other = SessionRecord(work_item_key="chat-key", persona="jenkins", session_id=SID, tmux_name="t",
+                              title="x", permission=permission)
+        self.b._session_mgr.get = mock.Mock(side_effect=lambda k: other if k == "chat-key" else None)
         self.b._session_mgr.resolve = mock.Mock(side_effect=lambda k: k)
         self.b._session_mgr.key_for_session = mock.Mock(return_value="chat-key")
         self.b._session_mgr.ensure_session = mock.AsyncMock(side_effect=RuntimeError("stop here"))
-        self.dispatch(working_session={"session_id": SID, "machine_id": HERE})
-        self.assertEqual(self.b._session_mgr.ensure_session.await_args.args[0], "chat-key")
+        self.dispatch(working_session={"session_id": SID, "machine_id": HERE}, working_session_known=True)
+        return self.b._session_mgr.ensure_session.await_args
+
+    def test_another_session_of_this_bridge_takes_the_work(self):
+        self.assertEqual(self.other_session(None).args[0], "chat-key")
+
+    def test_a_contacts_session_never_takes_the_owners_work(self):
+        call = self.other_session("act")
+        self.assertEqual(call.args[0], TASK)
+        self.assertIsNone(call.kwargs["permission"])
 
 
 if __name__ == "__main__":
