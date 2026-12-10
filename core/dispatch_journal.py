@@ -11,6 +11,10 @@ An entry moves through three steps: accepted (queued, nothing ran), started
 (its work began) and delivered (the message reached a session, named by its
 Claude session id). Which step it reached says what a restart may do: run it
 again, wait for the turn already running, or say the work was interrupted.
+
+A dispatch waiting for its task's working session, open in Claude Code (SAI-47,
+core/task_sessions.py), is marked ``held``: it is kept past the age limit until
+the owner answers the inbox item about it.
 """
 
 from __future__ import annotations
@@ -43,6 +47,10 @@ class DispatchJournal:
         now = time.time()
         for task_id, entry in (data.get("dispatches") or {}).items():
             if not isinstance(entry, dict) or not isinstance(entry.get("params"), dict):
+                continue
+            held = entry.get("held") if isinstance(entry.get("held"), dict) else None
+            if held and not held.get("answered"):
+                self._entries[task_id] = entry  # waits for the owner's answer, however long
                 continue
             if now - float(entry.get("accepted_at") or 0) > self._max_age_s:
                 # Older than any turn is waited for: nothing is left to finish.
@@ -77,6 +85,11 @@ class DispatchJournal:
     def delivered(self, task_id: str, session_id: str, cwd: str, work_item_key: str) -> None:
         self._update(task_id, step="delivered", session_id=session_id, cwd=cwd,
                      work_item_key=work_item_key)
+
+    def hold(self, task_id: str, *, since: float, inbox_item_id: Optional[str] = None,
+             answered: bool = False) -> None:
+        """The dispatch waits for its task's working session, open in Claude Code."""
+        self._update(task_id, held={"since": since, "inbox_item_id": inbox_item_id, "answered": answered})
 
     def _update(self, task_id: str, **fields) -> None:
         entry = self._entries.get(task_id)

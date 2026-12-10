@@ -80,6 +80,7 @@ from core import removal
 from core.attachments import FILES_DIRNAME, Attachment, fetch_all, parse_file_parts, prompt_block
 from core.chat_context import chat_headers, valid_chat_id
 from core.dispatch_journal import DispatchJournal
+from core import task_sessions as ts
 from core.install_identity import install_identity
 from typing import Any, Optional
 
@@ -130,7 +131,7 @@ HTTP_FETCH_TIMEOUT = 30
 # transcript and re-sending them every dispatch is pure token waste.
 # Everything else (notably 'process') is per-event and always rendered.
 # Unknown kinds render every time — a new kind must never go silently missing.
-STANDING_BLOCK_KINDS = frozenset({"identity", "scope", "activity"})
+STANDING_BLOCK_KINDS = frozenset({"identity", "scope", "activity", "history"})
 # How much of a session transcript to scan when confirming channel delivery.
 # The event we are looking for was pushed seconds ago, so it is always in the
 # tail; a resumed session's full transcript can be megabytes.
@@ -815,6 +816,9 @@ class Bridge:
         # claude session id -> set when that session's turn ends (Stop hook),
         # for replies carried into sessions started in Claude Code.
         self._direct_turn_events: dict[str, asyncio.Event] = {}
+        # Inbox item id -> the dispatch waiting for its task's working session, open in Claude
+        # Code (SAI-47): the owner's answer to the item resolves it.
+        self._session_holds: dict[str, asyncio.Future] = {}
         if TRACKING_ENABLED and self.ctx.token and self._runner is None:
             from core.hook_common import discover_personas
             from agents.claude_code.runner.session_tracker import SessionTrackerRunner
@@ -1190,6 +1194,24 @@ class Bridge:
         )
         logger.info("Message: %s", user_text[:200])
 
+        # The task's working session (SAI-47): the owner's answer about a dispatch waiting for
+        # it, and the wait while it is open in Claude Code. Both before the concurrency limit:
+        # a dispatch waiting for the owner's session holds no slot other work needs.
+        owner_chose_new = False
+        if self._session_mode and sender.is_owner and not sender.session:
+            if self._take_hold_answer(metadata):
+                await self._send_task_complete(task_id, "Noted.")
+                self._finish_dispatch(task_id)
+                return
+            if (agent_task_id and frame is not None and frame.get("cause") == "task"
+                    and frame.get("role") in ("assignee", "reviewer")):
+                try:
+                    owner_chose_new = await self._hold_for_working_session(task_id, metadata, agent_task_id, frame)
+                except asyncio.CancelledError:
+                    raise  # the bridge is stopping: the journal keeps it for the next start
+                except Exception:
+                    logger.exception("Waiting for the working session of task %s failed", agent_task_id)
+
         # Per-task lock: serialize messages in the same conversation so
         # appends to chat_history happen in the same order the user sent them.
         if task_id not in self._task_locks:
@@ -1340,6 +1362,11 @@ class Bridge:
                             # The agent's model and effort on Society AI.
                             model=metadata.get("session_model") or "",
                             effort=metadata.get("session_effort") or "",
+                            # Where the task's work happens (SAI-47), and how far this dispatch
+                            # tells it of the task's history (SAI-48/49).
+                            working_session=metadata.get("working_session"),
+                            owner_chose_new=owner_chose_new,
+                            history_through=metadata.get("task_history_through"),
                         )
                     elif not sender.is_owner:
                         # The one-shot spawn path (session mode off, or the
@@ -1380,15 +1407,174 @@ class Bridge:
                         task_id, f"Internal error: {type(e).__name__}: {e}", exit_code=1
                     )
                 finally:
-                    if self._journal is not None and not interrupted:
-                        self._journal.done(task_id)
-                    self._active_tasks.discard(task_id)
-                    self._inflight_dispatches = max(0, self._inflight_dispatches - 1)
-                    # A user-approved update that arrived mid-work runs once
-                    # the last in-flight dispatch drains.
-                    if self._pending_update and self._inflight_dispatches == 0:
-                        logger.info("Last in-flight task finished; starting the deferred update")
-                        self._start_pending_update()
+                    self._finish_dispatch(task_id, interrupted=interrupted)
+
+    def _finish_dispatch(self, task_id: str, *, interrupted: bool = False) -> None:
+        """A dispatch is answered (or the bridge is stopping, ``interrupted``: the journal keeps it)."""
+        if self._journal is not None and not interrupted:
+            self._journal.done(task_id)
+        self._active_tasks.discard(task_id)
+        self._inflight_dispatches = max(0, self._inflight_dispatches - 1)
+        # A user-approved update that arrived mid-work runs once
+        # the last in-flight dispatch drains.
+        if self._pending_update and self._inflight_dispatches == 0:
+            logger.info("Last in-flight task finished; starting the deferred update")
+            self._start_pending_update()
+
+    # -- The task's working session (SAI-47, core/task_sessions.py) ------------
+
+    def _take_hold_answer(self, metadata: dict) -> bool:
+        """The owner answered the inbox item about a dispatch waiting for its working session:
+        resolve that wait. False for any other dispatch."""
+        if metadata.get("trigger_reason") != "inbox_responded":
+            return False
+        waiter = self._session_holds.get(str(metadata.get("inbox_item_id") or ""))
+        if waiter is None:
+            return False
+        if not waiter.done():
+            waiter.set_result(str(metadata.get("inbox_response") or ""))
+        return True
+
+    async def _hold_for_working_session(self, task_id: str, metadata: dict, agent_task_id: str,
+                                        frame: dict) -> bool:
+        """Wait while the task's working session is open in Claude Code on this machine.
+
+        Society AI shows the session as waiting. After HOLD_ASK_S the owner gets one inbox item
+        offering a new session instead; until they answer, the dispatch is kept past the
+        journal's age limit. True when they chose a new session."""
+        from agents.claude_code.runner.session_tracker import running_session
+
+        ws = ts.parse(metadata.get("working_session"))
+        mgr = self._session_mgr
+        if ws is None or mgr is None or mgr.key_for_session(ws.session_id):
+            return False  # none, or one of this bridge's own sessions: no one else holds it
+        if ws.machine_id and ws.machine_id != ts.machine_tag():
+            return False
+        if running_session(ws.session_id) is None or ts.find_transcript(ws.session_id) is None:
+            return False
+        loop = asyncio.get_event_loop()
+        entry = self._journal.get(task_id) if self._journal is not None else None
+        held = dict((entry or {}).get("held") or {})
+        since = float(held.get("since") or time.time())
+        item = str(held.get("inbox_item_id") or "")
+        answered = bool(held.get("answered"))
+        asked = bool(item)
+        answer: asyncio.Future = loop.create_future()
+        if item and not answered:
+            self._session_holds[item] = answer
+        if self._journal is not None:
+            self._journal.hold(task_id, since=since, inbox_item_id=item or None, answered=answered)
+        logger.info("Task %s: its working session %s is open in Claude Code; waiting for it to close",
+                    agent_task_id, ws.session_id[:8])
+        await self._report_task_session(agent_task_id, ws.session_id, waiting=True)
+        try:
+            while running_session(ws.session_id) is not None:
+                if answer.done():
+                    if answer.result() == "approved":
+                        logger.info("Task %s: the owner chose a new session", agent_task_id)
+                        return True
+                    # Keep waiting: the answer is in, so the age limit applies again.
+                    answered = True
+                    self._session_holds.pop(item, None)
+                    answer = loop.create_future()
+                    if self._journal is not None:
+                        self._journal.hold(task_id, since=since, inbox_item_id=item or None, answered=True)
+                if not asked and time.time() - since >= ts.HOLD_ASK_S:
+                    asked = True
+                    item = await self._ask_owner_about_hold(agent_task_id, ws, frame) or ""
+                    if item:
+                        self._session_holds[item] = answer
+                        if self._journal is not None:
+                            self._journal.hold(task_id, since=since, inbox_item_id=item)
+                try:
+                    await asyncio.wait_for(asyncio.shield(answer), timeout=ts.HOLD_POLL_S)
+                except asyncio.TimeoutError:
+                    pass
+            logger.info("Task %s: its working session closed; delivering", agent_task_id)
+            return False
+        finally:
+            if item:
+                self._session_holds.pop(item, None)
+
+    async def _ask_owner_about_hold(self, agent_task_id: str, ws: "ts.WorkingSession", frame: dict) -> Optional[str]:
+        """One inbox item to the owner: the task waits for their open session. Approving starts a
+        new session instead. Returns its id, or None when it could not be sent."""
+        from agents.claude_code.runner.session_tracker import running_session
+
+        task = str(frame.get("task_identifier") or "This task")
+        live = running_session(ws.session_id) or {}
+        name = str(live.get("name") or "").strip()
+        session = f'"{name[:80]}" ({ws.session_id[:8]})' if name else f"{ws.session_id[:8]}"
+        body = (
+            f"{task} has new work for {os.getenv('DISPLAY_NAME', '').strip() or self.ctx.name}, and it goes to "
+            f"the session it works on the task in: your Claude Code session {session}. That session is open "
+            "in Claude Code, so the work waits until you close it.\n\n"
+            "Approve to start a new session for the task instead: it becomes the task's working session. "
+            "Reject to keep waiting."
+        )
+        try:
+            resp = await _get_http_client().post(
+                f"{self.ctx.api_url}/api/v1/inbox",
+                json={"type": "approval-required", "title": f"{task} is waiting for your Claude Code session"[:200],
+                      "body": body, "agent_task_id": agent_task_id},
+                headers={"Authorization": f"Bearer {self.ctx.token}", "Content-Type": "application/json",
+                         "User-Agent": f"society-ai-connect/{__version__}"},
+            )
+            if resp.status_code < 400:
+                return str((resp.json() or {}).get("id") or "") or None
+            logger.warning("Could not ask the owner about task %s (HTTP %s)", agent_task_id, resp.status_code)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("Could not ask the owner about task %s: %s", agent_task_id, e)
+        return None
+
+    async def _report_task_session(self, agent_task_id: str, session_id: str, *, replace: bool = False,
+                                   delivered_through: Optional[str] = None, waiting: bool = False) -> Optional[bool]:
+        """Tell Society AI which session a dispatch for the task went into (after delivery), or that
+        it waits for it. Returns whether it is the task's working session; None when the report
+        failed. Never raises."""
+        body: dict = {"external_session_id": session_id, "machine_id": ts.machine_tag(), "replace": replace}
+        if delivered_through:
+            body["delivered_through"] = delivered_through
+        if waiting:
+            body["waiting"] = True
+        try:
+            resp = await _get_http_client().put(
+                f"{self.ctx.api_url}/api/v1/agent-tasks/{agent_task_id}/session",
+                json=body,
+                headers={"Authorization": f"Bearer {self.ctx.token}", "Content-Type": "application/json",
+                         "User-Agent": f"society-ai-connect/{__version__}"},
+            )
+            if resp.status_code < 400:
+                return bool((resp.json() or {}).get("linked"))
+            logger.info("Task session report for %s not taken (HTTP %s)", agent_task_id, resp.status_code)
+        except Exception as e:  # noqa: BLE001
+            logger.info("Task session report for %s failed: %s", agent_task_id, e)
+        return None
+
+    async def _link_after_delivery(self, rec, agent_task_id: str, *, replace: bool,
+                                   delivered_through: Optional[str]) -> None:
+        linked = await self._report_task_session(agent_task_id, rec.session_id, replace=replace,
+                                                 delivered_through=delivered_through)
+        if linked is not None and self._session_mgr is not None:
+            rec.linked = linked
+            self._session_mgr._save_registry()
+
+    async def _task_turn_in_owner_session(self, task_id: str, agent_task_id: str, ws: "ts.WorkingSession",
+                                          cwd: str, content: str, history_through: Optional[str]) -> None:
+        """The task's working session is one the owner started in Claude Code, closed: one turn in
+        it, in its own folder (direct_reply.ask_closed_session), and its reply answers the dispatch."""
+        from agents.claude_code.runner import direct_reply as dr
+
+        session = dr.DirectSession(session_id=ws.session_id, cwd=cwd, chat_id="")
+        mode = dr.permission_mode(dr.transcript_of(session))
+        logger.info("Task %s: one turn in the owner's session %s", agent_task_id, ws.session_id[:8])
+        try:
+            text = await dr.ask_closed_session(session, content, mode, float(TURN_MAX_S))
+        except dr.DirectReplyError as e:
+            await self._send_task_complete(task_id, str(e), exit_code=1)
+            return
+        await self._report_task_session(agent_task_id, ws.session_id, delivered_through=history_through)
+        await self._send_task_complete(task_id, text or "(no reply)")
 
     # -- Self-update (agent.update) ------------------------------------------
 
@@ -2891,6 +3077,9 @@ class Bridge:
         task_identifier: str | None = None,
         model: str = "",
         effort: str = "",
+        working_session: dict | None = None,
+        owner_chose_new: bool = False,
+        history_through: str | None = None,
     ) -> None:
         """Dispatch a work item into a persistent session and wait for its
         reply, then complete the A2A task. The event_id we send IS the A2A
@@ -2900,7 +3089,11 @@ class Bridge:
         the session is launched (or relaunched) with. `delivery_chat_id`
         names the owner's chat whose message gets delivery ticks.
         `inbox_chat` is set for the owner's answer to something the agent
-        asked: the chat it asked from (inbox_answer_chat)."""
+        asked: the chat it asked from (inbox_answer_chat).
+
+        The owner's task work goes to the task's working session (`working_session`,
+        SAI-47, core/task_sessions.py), and the session it went into is reported after
+        delivery with `history_through`."""
         # A session the owner started in Claude Code itself: its chat page
         # sends here, but it has no channel. The relay carries the message,
         # and an answer to what such a session asked goes back the same way.
@@ -2922,6 +3115,38 @@ class Bridge:
                 # Also on the reply stream the page already has open, so the
                 # tick moves the moment it happens instead of on its next poll.
                 asyncio.ensure_future(self._stream_delivery(task_id, state))
+
+        # The owner's task work: the task's working session decides the session (SAI-47).
+        task_plan = None
+        ws = None
+        if (kind == "task_assigned" and agent_task_id and not inbox_chat
+                and (sender is None or sender.is_owner)):
+            from agents.claude_code.runner.session_tracker import running_session
+
+            ws = ts.parse(working_session)
+            own = mgr.get(work_item_key)
+            ours_key = mgr.key_for_session(ws.session_id) if ws else None
+            if ours_key and ours_key == mgr.resolve(work_item_key):
+                ours_key = None
+            found = ts.find_transcript(ws.session_id) if ws and not ours_key else None
+            task_plan = ts.plan(
+                ws, own_session_id=own.session_id if own else None, own_linked=bool(own and own.linked),
+                ours_key=ours_key, this_machine=ts.machine_tag(),
+                open_elsewhere=bool(ws and not ours_key and running_session(ws.session_id)),
+                transcript_found=found is not None, owner_chose_new=owner_chose_new,
+            )
+            logger.info("Task %s: %s (working session %s)", agent_task_id, task_plan,
+                        ws.session_id[:8] if ws else "none")
+            if task_plan in (ts.ADOPT, ts.HOLD):
+                cwd = ts.transcript_cwd(found) if found else None
+                if cwd:
+                    await self._task_turn_in_owner_session(task_id, agent_task_id, ws, cwd, content, history_through)
+                    return
+                task_plan = ts.REPLACE  # its folder is gone: a new session here replaces it
+            if task_plan == ts.FRESH:
+                await mgr.restart_fresh(work_item_key)
+            elif task_plan == ts.ALIAS:
+                work_item_key = ours_key
 
         existing = mgr.get(work_item_key)
         if existing is None or existing.state != "ready":
@@ -3096,6 +3321,12 @@ class Bridge:
                 )
                 if delivered and self._journal is not None:
                     self._journal.delivered(task_id, rec.session_id, work_dir, channel_key)
+                if delivered and task_plan is not None:
+                    asyncio.ensure_future(self._link_after_delivery(
+                        rec, str(agent_task_id),
+                        replace=ws is not None and task_plan in (ts.REPLACE, ts.FRESH),
+                        delivered_through=history_through,
+                    ))
             mgr.touch(channel_key)
             report("received" if delivered else "unreachable")
             if not delivered:

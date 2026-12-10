@@ -177,12 +177,16 @@ class SessionRecord:
     worktree_note: str = ""            # what its folder guide says about it
     model: str = ""                    # the agent's model and effort on Society AI
     effort: str = ""                   # when it last launched ("" = Claude Code's default)
+    linked: bool = False               # reported to Society AI as its task's working
+                                       # session (SAI-47): with no working session on a
+                                       # later dispatch, the owner unlinked it
 
 # Fields saved to disk; the rest is per-process runtime state.
 _REMEMBERED_FIELDS = (
     "work_item_key", "persona", "session_id", "tmux_name", "title", "last_active",
     "has_run_once", "background", "permission", "contact_label", "cwd", "sender_group",
     "chat_id", "agent_task_id", "task_key", "worktree", "worktree_root", "worktree_repo",
+    "linked",
 )
 
 
@@ -275,6 +279,26 @@ class SessionManager:
         if alias_key and alias_key != canonical_key:
             self._aliases[alias_key] = canonical_key
             self._save_registry()
+
+    def key_for_session(self, session_id: str) -> Optional[str]:
+        """The work item key of this bridge's session with that Claude session id, if any."""
+        for key, rec in self._sessions.items():
+            if rec.session_id == session_id:
+                return key
+        return None
+
+    async def restart_fresh(self, work_item_key: str) -> None:
+        """The work item's next launch is a new Claude session with no history (SAI-47: the
+        owner unlinked its working session, or chose a new one). Its folder and worktree stay."""
+        rec = self._sessions.get(self.resolve(work_item_key))
+        if rec is None:
+            return
+        await self._tmux_kill(rec.tmux_name)
+        rec.session_id = str(uuid.uuid4())
+        rec.state = "reaped"
+        rec.has_run_once = False
+        rec.linked = False
+        self._save_registry()
 
     def get(self, work_item_key: str) -> Optional[SessionRecord]:
         return self._sessions.get(self.resolve(work_item_key))
@@ -526,6 +550,10 @@ class SessionManager:
                 "SOCIETY_AI_SESSION_KEY": rec.work_item_key,
                 "SOCIETY_AI_CHANNEL_SOCK": self._hub_sock,
             }
+            if rec.background:
+                # A wake or a schedule never becomes a task's working session: a task it
+                # claims goes to a session of its own (SAI-47).
+                env_set["SOCIETY_AI_NO_TASK_LINK"] = "1"
         # Dev-flag loads the channel server during the research preview. A
         # packaged plugin + --channels replaces this post-GA.
         cmd += ["--dangerously-load-development-channels", f"server:{CHANNEL_SERVER_NAME}"]

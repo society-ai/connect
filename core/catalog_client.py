@@ -19,6 +19,7 @@ from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 from core import api
+from core import chat_context
 from core import identity
 
 PROTOCOL_VERSION = "2025-11-25"
@@ -95,6 +96,8 @@ async def _rpc(method: str, params: dict | None = None, *, timeout: float = 30.0
         "Accept": "application/json, text/event-stream",
         "Content-Type": "application/json",
         "MCP-Protocol-Version": PROTOCOL_VERSION,
+        # The calling session, passed on to the router (SAI-47); chat and tool travel in the call.
+        **(chat_context.session_headers(tool_call=True) if method == "tools/call" else {}),
     }
     try:
         resp = await api.client().post(catalog_url(ident.api_url), json=body, headers=headers, timeout=timeout)

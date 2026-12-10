@@ -562,21 +562,8 @@ async def download_file(artifact_id: str) -> str:
 
 
 def _this_session_id() -> Optional[str]:
-    """This Claude Code session's id: the entry for this server's parent process
-    (the claude process) in Claude Code's running-session registry."""
-    sessions = _pathlib.Path(os.path.expanduser("~")) / ".claude" / "sessions"
-    parent = os.getppid()
-    try:
-        for p in sessions.glob("*.json"):
-            try:
-                data = json.loads(p.read_text())
-            except (OSError, ValueError):
-                continue
-            if data.get("pid") == parent and data.get("sessionId"):
-                return str(data["sessionId"])
-    except OSError:
-        pass
-    return None
+    """This Claude Code session's id (core/chat_context.py)."""
+    return chat_context.this_session_id()
 
 
 @mcp.tool()

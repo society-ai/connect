@@ -21,6 +21,12 @@ Where the id comes from:
 
 Calls the society-ai MCP server makes for a tool also send `X-Society-Tool`
 with the MCP tool name, so the router records them as that tool's calls.
+
+They also name the Claude Code session they come from (`X-Society-Session`,
+its id from Claude Code's registry of the process the MCP server runs under)
+and this machine (`X-Society-Machine`, a hash of its random id), so the
+router can link the session to a task it claims or starts (SAI-47). A wake's
+or a schedule's session never sends them (SOCIETY_AI_NO_TASK_LINK).
 The bridge's own housekeeping (recording uploads, delivery ticks) never
 does. Claude Code's local tools (Bash, Read, ...) never reach the router.
 """
@@ -38,6 +44,8 @@ from core import bridge_ipc
 
 CHAT_HEADER = "X-Society-Chat"
 TOOL_HEADER = "X-Society-Tool"
+SESSION_HEADER = "X-Society-Session"
+MACHINE_HEADER = "X-Society-Machine"
 
 # The MCP tool being run, set around each call by the MCP server. Tasks a
 # tool starts inherit it.
@@ -79,7 +87,54 @@ def tool_headers() -> dict[str, str]:
 
 async def request_headers() -> dict[str, str]:
     """Everything the MCP server adds to a call to the router."""
-    return {**chat_headers(await current_chat_id()), **tool_headers()}
+    return {**chat_headers(await current_chat_id()), **tool_headers(), **session_headers()}
+
+
+def this_session_id(pid: int | None = None) -> str | None:
+    """This Claude Code session's id: the entry for the MCP server's parent process
+    (the claude process) in Claude Code's running-session registry."""
+    parent = pid or os.getppid()
+    sessions = pathlib.Path(os.path.expanduser("~")) / ".claude" / "sessions"  # per call: HOME can change
+    try:
+        reg = json.loads((sessions / f"{parent}.json").read_text())
+        if isinstance(reg, dict) and reg.get("sessionId") and reg.get("pid", parent) == parent:
+            return str(reg["sessionId"])
+    except (OSError, ValueError):
+        pass
+    try:
+        for p in sessions.glob("*.json"):
+            try:
+                data = json.loads(p.read_text())
+            except (OSError, ValueError):
+                continue
+            if isinstance(data, dict) and data.get("pid") == parent and data.get("sessionId"):
+                return str(data["sessionId"])
+    except OSError:
+        pass
+    return None
+
+
+_SESSION_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
+
+
+def session_headers(*, tool_call: bool = False) -> dict[str, str]:
+    """The calling session and this machine, during a tool call only (never the bridge's
+    own housekeeping), and never from a wake's or a schedule's session. ``tool_call``: the
+    caller is running a catalog tool (its name travels in the call, not in current_tool)."""
+    in_call = tool_call or bool(valid_tool_name(current_tool.get()))
+    if not in_call or os.environ.get("SOCIETY_AI_NO_TASK_LINK") == "1":
+        return {}
+    sid = this_session_id()
+    if not sid or not _SESSION_RE.match(sid):
+        return {}
+    out = {SESSION_HEADER: sid}
+    try:
+        from core.task_sessions import machine_tag
+
+        out[MACHINE_HEADER] = machine_tag()
+    except Exception:
+        pass
+    return out
 
 
 async def current_chat_id() -> str:
