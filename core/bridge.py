@@ -432,6 +432,7 @@ Instructions:
 1. First, update the task status to "in_progress" using the update_task tool.
 2. Do the work — read/write files (standard mode), call MCP tools, run tests, etc.
 3. When done, update the task with your result using update_task (status: "in_review", result: "<summary of what you did>").
+   If you must not continue without a go (a push, a deploy, spending, sending), hand over with review_kind: "approval" and stop: you are woken in this task when it is approved. Otherwise leave review_kind out.
 4. If you're blocked and need input, update status to "blocked" with a blocked_reason, and send an inbox item (type: "input-required") explaining what you need.
 5. If you want to report progress, use send_inbox_item (type: "status-update").
 

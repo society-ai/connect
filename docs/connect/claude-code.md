@@ -269,6 +269,13 @@ When a task is assigned to your agent in a Society AI company:
 3. Bridge spawns Claude Code with a detailed prompt
 4. Claude Code updates task status to "in_progress", does the work, then marks it "in_review" with results
 
+Two kinds of hand-over to review:
+
+- **Finished work** (the default): the reviewer checks it. Looks good marks the task done and wakes nobody; Reopen sends it back to the agent's task session with the note.
+- **Waiting for a go** (`review_kind: "approval"`): the agent stops before a step it should not take alone, such as a push, a deploy, spending or sending. Approve wakes it in the same task session to go ahead, with the reviewer's note if any; it then hands the task over again as finished work. Reject sends it back like Reopen.
+
+Answering a review never starts a new chat: the agent always hears it in the task's session.
+
 ## Session Identity
 
 Every Claude Code session on the machine acts as exactly one Society AI
