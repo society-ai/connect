@@ -70,6 +70,7 @@ class Report(unittest.TestCase):
         self.assertEqual(self.put.await_args.args[0], f"https://api.x/api/v1/agent-tasks/{TASK}/git")
         [body] = self.sent()
         self.assertEqual(body["source"], "runtime")
+        self.assertEqual(body["session_id"], "s1")  # taken only while it is the task's session
         self.assertEqual(body["repos"][0]["repo"], "Society-AI/connect")
         self.assertEqual(body["repos"][0]["state"], "committed")
         self.turn("s1")  # nothing changed
@@ -108,6 +109,43 @@ class Report(unittest.TestCase):
         (self.repo / "draft.txt").write_text("x")
         self.turn("desk", str(self.repo))
         self.assertEqual(len(self.sent()), 1)
+
+    def test_unlinked_or_replaced_the_owners_session_stops_reporting(self):
+        for refused in (409, 403, 404):
+            with self.subTest(refused=refused):
+                self.put.reset_mock()
+                self.b._git_reports.clear()
+                self.b._remember_owner_task_session("desk", TASK)
+                self.put.return_value = SimpleNamespace(status_code=refused)
+                self.turn("desk", str(self.repo))
+                self.assertEqual(self.sent()[0]["session_id"], "desk")
+                self.assertNotIn("desk", self.b._owner_task_sessions)  # forgotten, on disk too
+                self.assertNotIn("desk", _bridge(self._tmp.name)._owner_task_sessions)
+                self.put.return_value = SimpleNamespace(status_code=200)
+                (self.repo / f"draft{refused}.txt").write_text("x")
+                self.turn("desk", str(self.repo))
+                self.assertEqual(len(self.sent()), 1)  # its later turns send nothing
+
+    def test_the_linked_session_is_taken(self):
+        self.b._remember_owner_task_session("desk", TASK)
+        self.turn("desk", str(self.repo))
+        self.assertEqual(self.sent()[0]["session_id"], "desk")
+        self.assertIn("desk", self.b._owner_task_sessions)
+
+    def test_the_background_report_is_kept_until_done(self):
+        async def go():
+            started = asyncio.Event()
+
+            async def work():
+                started.set()
+                await asyncio.sleep(0)
+
+            task = self.b._spawn(work())
+            self.assertIn(task, self.b._bg_tasks)
+            await task
+            await asyncio.sleep(0)
+            self.assertNotIn(task, self.b._bg_tasks)
+        asyncio.run(go())
 
     def test_a_failed_send_is_tried_again_next_turn(self):
         self.session("s1")

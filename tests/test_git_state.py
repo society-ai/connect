@@ -116,6 +116,21 @@ class States(Repo):
         git(self.repo, "merge", "-q", "--ff-only", "origin/main")
         self.assertEqual(self.state()[2:], ("none", 0))
 
+    def test_squash_merged_and_deleted_on_the_remote_is_pushed(self):
+        commit(self.repo, "a.txt")
+        commit(self.repo, "b.txt")
+        git(self.repo, "push", "-q", "-u", "origin", "fix/x")
+        other = self.clone(pathlib.Path(self._tmp.name) / "other")
+        git(other, "fetch", "-q", "origin")
+        git(other, "checkout", "-q", "-b", "main", "origin/main")
+        git(other, "merge", "-q", "--squash", "origin/fix/x")  # one commit, another patch
+        git(other, "commit", "-q", "-m", "fix x (#1)")
+        git(other, "push", "-q", "origin", "main", ":fix/x")  # and the branch deleted
+        git(self.repo, "fetch", "-q", "--prune", "origin")
+        self.assertEqual(self.state()[2:], ("pushed", None))  # never "committed, not pushed"
+        (self.repo / "draft.txt").write_text("x")
+        self.assertEqual(self.state()[2:], ("uncommitted", None))
+
     def test_a_detached_head(self):
         commit(self.repo, "a.txt")
         git(self.repo, "checkout", "-q", "--detach")

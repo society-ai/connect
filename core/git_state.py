@@ -18,7 +18,10 @@ States, from least to most done:
 
 Read from the local refs only: nothing is fetched, so ``merged`` shows once
 the remote's default branch was fetched (the agent's own pushes and pulls do
-that). When git cannot say, the folder is not reported: never a guess.
+that). A squash or rebase merge made on GitHub shows as ``pushed``, not
+``merged``: the commits on the default branch differ from the branch's. A
+branch the remote deleted after it was pushed is ``pushed``, with no count
+ahead. When git cannot say, the folder is not reported: never a guess.
 """
 
 from __future__ import annotations
@@ -119,8 +122,13 @@ def read(folder: str) -> Optional[RepoState]:
     if not upstream and branch and _ref(folder, f"refs/remotes/{remote}/{branch}"):
         upstream = f"refs/remotes/{remote}/{branch}"
     unpushed = _count(folder, f"{upstream}..HEAD") if upstream else None
+    # Pushed once, then dropped by the remote: a branch deleted after a merge (GitHub's "delete
+    # branch"), then pruned. Its commits were pushed; how many are ahead can no longer be told.
+    gone = bool(branch and not upstream and _git(folder, "config", "--get", f"branch.{branch}.merge"))
 
     if default is None:
+        if gone:
+            return RepoState(repo, branch, "uncommitted" if dirty else "pushed", None, head)
         if upstream is None or unpushed is None:
             return None  # nothing to measure against
         state = "uncommitted" if dirty else ("committed" if unpushed else "pushed")
@@ -133,10 +141,14 @@ def read(folder: str) -> Optional[RepoState]:
     lines = [ln for ln in cherry.splitlines() if ln[:1] in "+-"]
     own_left = sum(1 for ln in lines if ln.startswith("+"))
     replayed = len(lines) - own_left
-    ahead = unpushed if unpushed is not None else own_left
+    ahead = None if gone else (unpushed if unpushed is not None else own_left)
     if dirty:
         return RepoState(repo, branch, "uncommitted", ahead, head)
     if own_left:
+        # A squash or rebase merge made on the remote put other commits on its default branch:
+        # this branch's own still read as not there, so it shows as pushed, not merged.
+        if gone:
+            return RepoState(repo, branch, "pushed", None, head)
         return RepoState(repo, branch, "pushed" if unpushed == 0 else "committed", ahead, head)
     if replayed or _had_own_commits(folder, branch, default):
         return RepoState(repo, branch, "merged", 0, head)

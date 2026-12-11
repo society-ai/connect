@@ -837,6 +837,8 @@ class Bridge:
         # sessions, reported when it changed ((agent task, repo) -> the last report sent).
         self._git_reports: dict[tuple[str, str], dict] = {}
         self._git_locks: dict[str, asyncio.Lock] = {}
+        # Background work started from a hook: kept referenced until done, so none is collected mid-run.
+        self._bg_tasks: set[asyncio.Task] = set()
         # The owner's own Claude Code sessions that are a task's working session (Claude session
         # id -> agent task), learned from the task's dispatches: their turns report too. Kept on disk.
         self._owner_task_sessions_path = os.path.join(self.ctx.state_dir, "owner_task_sessions.json")
@@ -1640,6 +1642,13 @@ class Bridge:
 
     # -- Where a task's code stands (SAI-54) ----------------------------------
 
+    def _spawn(self, coro) -> asyncio.Task:
+        """Run ``coro`` in the background, keeping a reference to it until it is done."""
+        task = asyncio.ensure_future(coro)
+        self._bg_tasks.add(task)
+        task.add_done_callback(self._bg_tasks.discard)
+        return task
+
     def _load_owner_task_sessions(self) -> dict[str, str]:
         try:
             data = json.loads(pathlib.Path(self._owner_task_sessions_path).read_text())
@@ -1697,18 +1706,23 @@ class Bridge:
                 report = state.report()
                 if self._git_reports.get((agent_task_id, state.repo)) == report:
                     return
-                if await self._send_git_state(agent_task_id, report):
+                if await self._send_git_state(agent_task_id, report, session_id):
                     self._git_reports[(agent_task_id, state.repo)] = report
         except Exception:  # noqa: BLE001
             logger.exception("Reading the git state after a turn of %s failed", session_id[:8])
 
-    async def _send_git_state(self, agent_task_id: str, report: dict) -> bool:
-        """Report one repository's state on the task, as the runtime. True when Society AI answered
-        (taken, or refused for good: sending it again each turn would not change that)."""
+    async def _send_git_state(self, agent_task_id: str, report: dict, session_id: str) -> bool:
+        """Report one repository's state on the task, as the runtime, read in ``session_id``'s
+        folder. True when Society AI answered (taken, or refused for good: sending it again each
+        turn would not change that).
+
+        Society AI takes it only while that session is the task's working session. Refused (409:
+        the owner unlinked it or another session is the task's; 403/404: the agent no longer works
+        on the task), the owner's session stops reporting on the task."""
         try:
             resp = await _get_http_client().put(
                 f"{self.ctx.api_url}/api/v1/agent-tasks/{agent_task_id}/git",
-                json={"source": "runtime", "repos": [report]},
+                json={"source": "runtime", "repos": [report], "session_id": session_id},
                 headers={"Authorization": f"Bearer {self.ctx.token}", "Content-Type": "application/json",
                          "User-Agent": f"society-ai-connect/{__version__}"},
             )
@@ -1717,6 +1731,8 @@ class Bridge:
             return False
         if resp.status_code >= 400:
             logger.info("Git state for task %s not taken (HTTP %s)", agent_task_id, resp.status_code)
+        if resp.status_code in (403, 404, 409):
+            self._remember_owner_task_session(session_id, None)
         return resp.status_code < 500
 
     async def _link_after_delivery(self, rec, agent_task_id: str, *, replace: bool,
@@ -2563,7 +2579,7 @@ class Bridge:
             if waiter is not None:
                 waiter.set()
             # A task session's turn ended: where the task's code stands now (SAI-54). Never blocks the hook.
-            asyncio.ensure_future(self._report_git_after_turn(session_id, str(params.get("cwd") or "")))
+            self._spawn(self._report_git_after_turn(session_id, str(params.get("cwd") or "")))
 
         # A session the owner started in Claude Code, for this agent, that the
         # platform said is mirrored and tracked (D36, D37): ship it from now on.
