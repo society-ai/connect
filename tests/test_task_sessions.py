@@ -548,3 +548,21 @@ class ReachesTaskContext(unittest.TestCase):
         for role in ("pool", "former_assignee"):
             self.assertFalse(bridge._reaches_task_context({"cause": "task", "role": role}, {}), role)
         self.assertFalse(bridge._reaches_task_context({"cause": "message"}, {"agent_task_id": TASK}))
+
+
+class RuntimeCalls(unittest.TestCase):
+    """The bridge's own reads and reports say they are housekeeping (task model D7): Society AI
+    never counts them as the agent's activity on the task."""
+
+    def test_status_read_and_session_report_carry_the_runtime_header(self):
+        with tempfile.TemporaryDirectory() as d:
+            b = _bridge(d)
+            b._report_task_session = bridge.Bridge._report_task_session.__get__(b)
+            client = mock.Mock()
+            client.get = mock.AsyncMock(return_value=mock.Mock(status_code=200, json=lambda: {"status": "done"}))
+            client.put = mock.AsyncMock(return_value=mock.Mock(status_code=200, json=lambda: {"linked": True}))
+            with mock.patch.object(bridge, "_get_http_client", return_value=client):
+                self.assertEqual(asyncio.run(b._agent_task_status(TASK)), "done")
+                self.assertTrue(asyncio.run(b._report_task_session(TASK, SID)))
+            for call in (client.get.await_args, client.put.await_args):
+                self.assertEqual(call.kwargs["headers"].get(bridge.RUNTIME_HEADER), "bridge")

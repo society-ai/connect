@@ -92,6 +92,10 @@ logging.basicConfig(
 )
 # The repo root: venv/, the agents' .env files and core/installer/ (this file is core/bridge.py).
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# The bridge's own housekeeping (a task's status read at reap, the working-session report), not
+# the agent's tool call: Society AI never counts it as the agent's activity on a task (task model D7).
+RUNTIME_HEADER = "X-Society-Runtime"
 logger = logging.getLogger("bridge")
 
 # The agent's work folder. Unset = its own folder under the Society AI folder
@@ -1662,7 +1666,7 @@ class Bridge:
                 f"{self.ctx.api_url}/api/v1/agent-tasks/{agent_task_id}/session",
                 json=body,
                 headers={"Authorization": f"Bearer {self.ctx.token}", "Content-Type": "application/json",
-                         "User-Agent": f"society-ai-connect/{__version__}"},
+                         "User-Agent": f"society-ai-connect/{__version__}", RUNTIME_HEADER: "bridge"},
             )
             if resp.status_code < 400:
                 return bool((resp.json() or {}).get("linked"))
@@ -2547,7 +2551,7 @@ class Bridge:
         try:
             resp = await _get_http_client().get(
                 f"{self.ctx.api_url}/api/v1/agent-tasks/{agent_task_id}",
-                headers={"Authorization": f"Bearer {self.ctx.token}"},
+                headers={"Authorization": f"Bearer {self.ctx.token}", RUNTIME_HEADER: "bridge"},
             )
         except httpx.HTTPError as e:
             logger.debug("Could not read task %s: %s", agent_task_id, e)
