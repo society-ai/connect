@@ -133,6 +133,9 @@ HTTP_FETCH_TIMEOUT = 30
 # Everything else (notably 'process') is per-event and always rendered.
 # Unknown kinds render every time — a new kind must never go silently missing.
 STANDING_BLOCK_KINDS = frozenset({"identity", "scope", "activity", "history", "skills"})
+# Claude Code's checklist states (as session_tracker.apply_tasks replays them) as a task's steps.
+_CHECKLIST_STATES = {"todo": "todo", "in_progress": "doing", "done": "done"}
+
 # How much of a session transcript to scan when confirming channel delivery.
 # The event we are looking for was pushed seconds ago, so it is always in the
 # tail; a resumed session's full transcript can be megabytes.
@@ -849,6 +852,11 @@ class Bridge:
         # sessions, reported when it changed ((agent task, repo) -> the last report sent).
         self._git_reports: dict[tuple[str, str], dict] = {}
         self._git_locks: dict[str, asyncio.Lock] = {}
+        # Claude Code's checklist, synced to the task after each turn of a task session (task model
+        # B5): per session, the transcript offset read so far and the steps replayed from it; per
+        # (task, session), the last checklist sent, or None once Society AI refused it for good.
+        self._checklist_reads: dict[str, tuple[int, dict]] = {}
+        self._checklist_sent: dict[tuple[str, str], Optional[list]] = {}
         # Background work started from a hook: kept referenced until done, so none is collected mid-run.
         self._bg_tasks: set[asyncio.Task] = set()
         # The owner's own Claude Code sessions that are a task's working session (Claude session
@@ -1731,6 +1739,82 @@ class Bridge:
         except Exception:  # noqa: BLE001
             logger.exception("Reading the git state after a turn of %s failed", session_id[:8])
 
+    def _checklist_task(self, session_id: str) -> Optional[str]:
+        """The agent task ``session_id`` works on: a task session this bridge runs for the owner's
+        agent, or the owner's own session linked to a task. None for anything else."""
+        mgr = self._session_mgr
+        key = mgr.key_for_session(session_id) if mgr is not None else None
+        rec = mgr.get(key) if key else None
+        if rec is not None:
+            if not rec.agent_task_id or rec.permission is not None or rec.sender_group:
+                return None
+            return rec.agent_task_id
+        return self._owner_task_sessions.get(session_id)
+
+    async def _sync_checklist_after_turn(self, session_id: str, transcript_path: str) -> None:
+        """Send the task session's checklist (Claude Code's TaskCreate/TaskUpdate, older
+        TodoWrite) to its task when it changed, as the runtime. Society AI takes it while this
+        session is the agent's working session for the task and until the agent edits the
+        checklist itself with report_progress; refused, this session stops syncing that task.
+        Never raises."""
+        try:
+            agent_task_id = self._checklist_task(session_id)
+            if agent_task_id is None:
+                return
+            key = (agent_task_id, session_id)
+            if key in self._checklist_sent and self._checklist_sent[key] is None:
+                return
+            path = pathlib.Path(transcript_path) if transcript_path and os.path.isfile(transcript_path) \
+                else ts.find_transcript(session_id)
+            if path is None:
+                return
+            steps = await asyncio.to_thread(self._read_checklist, session_id, path)
+            checklist = [{"text": t["text"][:200], "state": _CHECKLIST_STATES.get(t["state"], "todo")}
+                         for t in steps.values()][:20]
+            if not checklist and key not in self._checklist_sent:
+                return  # nothing to sync yet
+            if self._checklist_sent.get(key) == checklist:
+                return
+            status = await self._send_checklist(agent_task_id, session_id, checklist)
+            if status is None:
+                return
+            # 403/404: no longer the assignee's task; 409: not the working session, or the agent
+            # keeps the checklist now. Sending it again each turn would not change that.
+            self._checklist_sent[key] = None if status in (403, 404, 409) else checklist
+        except Exception:  # noqa: BLE001
+            logger.exception("Syncing the checklist after a turn of %s failed", session_id[:8])
+
+    def _read_checklist(self, session_id: str, path: pathlib.Path) -> dict:
+        """The session's checklist, replayed from its transcript, reading only what is new."""
+        from agents.claude_code.runner.session_tracker import apply_tasks, read_records
+        offset, steps = self._checklist_reads.get(session_id, (0, {}))
+        try:
+            if path.stat().st_size < offset:
+                offset, steps = 0, {}  # rewritten: read it again
+        except OSError:
+            return steps
+        records, offset = read_records(path, offset)
+        steps = apply_tasks(records, steps)
+        self._checklist_reads[session_id] = (offset, steps)
+        return steps
+
+    async def _send_checklist(self, agent_task_id: str, session_id: str, checklist: list) -> Optional[int]:
+        """POST the checklist as the runtime's progress report; the HTTP status, or None when
+        Society AI could not be reached or failed (tried again after the next turn)."""
+        try:
+            resp = await _get_http_client().post(
+                f"{self.ctx.api_url}/api/v1/agent-tasks/{agent_task_id}/progress",
+                json={"source": "runtime", "session_id": session_id, "checklist": checklist},
+                headers={"Authorization": f"Bearer {self.ctx.token}", "Content-Type": "application/json",
+                         "User-Agent": f"society-ai-connect/{__version__}"},
+            )
+        except Exception as e:  # noqa: BLE001
+            logger.info("Checklist for task %s not sent: %s", agent_task_id, e)
+            return None
+        if resp.status_code >= 400:
+            logger.info("Checklist for task %s not taken (HTTP %s)", agent_task_id, resp.status_code)
+        return None if resp.status_code >= 500 else resp.status_code
+
     async def _send_git_state(self, agent_task_id: str, report: dict, session_id: str) -> bool:
         """Report one repository's state on the task, as the runtime, read in ``session_id``'s
         folder. True when Society AI answered (taken, or refused for good: sending it again each
@@ -2598,8 +2682,10 @@ class Bridge:
             waiter = self._direct_turn_events.get(session_id)
             if waiter is not None:
                 waiter.set()
-            # A task session's turn ended: where the task's code stands now (SAI-54). Never blocks the hook.
+            # A task session's turn ended: where the task's code stands now (SAI-54), and its checklist
+            # (task model B5). Never blocks the hook.
             self._spawn(self._report_git_after_turn(session_id, str(params.get("cwd") or "")))
+            self._spawn(self._sync_checklist_after_turn(session_id, str(params.get("transcript_path") or "")))
 
         # A session the owner started in Claude Code, for this agent, that the
         # platform said is mirrored and tracked (D36, D37): ship it from now on.
