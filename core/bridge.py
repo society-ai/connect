@@ -854,7 +854,8 @@ class Bridge:
         self._git_locks: dict[str, asyncio.Lock] = {}
         # Claude Code's checklist, synced to the task after each turn of a task session (task model
         # B5): per session, the transcript offset read so far and the steps replayed from it; per
-        # (task, session), the last checklist sent, or None once Society AI refused it for good.
+        # (task, session), the last checklist sent, or None once Society AI refused it (until the
+        # next dispatch about the task: a reassignment may have handed the checklist back).
         self._checklist_reads: dict[str, tuple[int, dict]] = {}
         self._checklist_sent: dict[tuple[str, str], Optional[list]] = {}
         # Background work started from a hook: kept referenced until done, so none is collected mid-run.
@@ -1173,6 +1174,8 @@ class Bridge:
         metadata = params.get("metadata", {}) or {}
         company_id = metadata.get("company_id") or self.ctx.company_id
         agent_task_id = metadata.get("agent_task_id")
+        if agent_task_id:
+            self._recheck_checklist_sync(str(agent_task_id))
 
         # Persona context injected by the platform on every dispatch
         # (task_manager._inject_card_instructions). agent_instructions is
@@ -1751,12 +1754,20 @@ class Bridge:
             return rec.agent_task_id
         return self._owner_task_sessions.get(session_id)
 
+    def _recheck_checklist_sync(self, agent_task_id: str) -> None:
+        """A dispatch about the task arrived: a sync Society AI refused is tried again after the next
+        turn. The refusal held for the task as it was (another assignee, the agent keeping the
+        checklist, another working session); a reassignment or a new working session may have
+        changed that, and one refused send per dispatch costs nothing."""
+        for key in [k for k, v in self._checklist_sent.items() if k[0] == agent_task_id and v is None]:
+            del self._checklist_sent[key]
+
     async def _sync_checklist_after_turn(self, session_id: str, transcript_path: str) -> None:
         """Send the task session's checklist (Claude Code's TaskCreate/TaskUpdate, older
         TodoWrite) to its task when it changed, as the runtime. Society AI takes it while this
         session is the agent's working session for the task and until the agent edits the
-        checklist itself with report_progress; refused, this session stops syncing that task.
-        Never raises."""
+        checklist itself with report_progress; refused, this session stops syncing that task until
+        the next dispatch about it (_recheck_checklist_sync). Never raises."""
         try:
             agent_task_id = self._checklist_task(session_id)
             if agent_task_id is None:
@@ -1779,7 +1790,8 @@ class Bridge:
             if status is None:
                 return
             # 403/404: no longer the assignee's task; 409: not the working session, or the agent
-            # keeps the checklist now. Sending it again each turn would not change that.
+            # keeps the checklist now. Sending it again each turn would not change that; the next
+            # dispatch about the task tries once more.
             self._checklist_sent[key] = None if status in (403, 404, 409) else checklist
         except Exception:  # noqa: BLE001
             logger.exception("Syncing the checklist after a turn of %s failed", session_id[:8])

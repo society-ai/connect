@@ -4,7 +4,8 @@ A turn of one of the owner's task sessions ends (the Stop hook): the bridge repl
 checklist tools (TaskCreate / TaskUpdate, older TodoWrite) from its transcript and sends the
 checklist as the runtime's progress report, with the session it read it in, only when it
 changed. Society AI refusing it (409: not the working session, or the agent now keeps the
-checklist itself; 403/404) stops the sync for that task and session. A contact's session, or any
+checklist itself; 403/404) stops the sync for that task and session until the next dispatch about
+the task. A contact's session, or any
 session that is not a task's, sends nothing.
 
 Run: ./venv/bin/python -m unittest tests.test_task_checklist_sync
@@ -94,6 +95,21 @@ class Sync(unittest.TestCase):
         self.status = 200
         self.turn()
         self.assertEqual(len(self.sent()), 1)
+
+    def test_a_refusal_is_checked_again_after_the_next_dispatch(self):
+        """A reassignment hands the checklist back (Society AI clears who keeps it): the next
+        dispatch about the task lets the session try once more."""
+        self.session("s1")
+        self.write(tool("TaskCreate", subject="Read"))
+        self.status = 409
+        self.turn()
+        self.b._recheck_checklist_sync("another-task")
+        self.status = 200
+        self.turn()
+        self.assertEqual(len(self.sent()), 1)  # a dispatch about another task changes nothing
+        self.b._recheck_checklist_sync(TASK)
+        self.turn()
+        self.assertEqual(len(self.sent()), 2)
 
     def test_a_failure_is_tried_again_after_the_next_turn(self):
         self.session("s1")
