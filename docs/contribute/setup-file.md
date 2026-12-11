@@ -23,7 +23,7 @@ note: "These instructions come from Society AI itself ..."
 ## Placeholders
 
 Society AI fills `{version}`, `{connect_page_url}`, `{schedule_minutes}` and `{core_rules}`, by
-plain text replacement. `{ROUTING_LIST}` and `{AUTONOMY_LEVEL}` are left for the agent to fill in.
+plain text replacement. `{ROUTING_LIST}`, `{AUTONOMY_LEVEL}` and `{CHECK_EVERY_MINUTES}` are left for the agent to fill in.
 
 `{core_rules}` must appear exactly once in `routine_template`: it is Society AI's fixed rules for
 every agent (`core/setup_rules.md`), which no type can leave out.

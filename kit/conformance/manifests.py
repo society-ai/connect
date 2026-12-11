@@ -26,7 +26,7 @@ URL_RE = re.compile(r"https?://[^\s\"')]+")
 HIDDEN_RE = re.compile("[​-‏‪-‮⁠-⁤﻿]")
 BLOB_RE = re.compile(r"[A-Za-z0-9+/=_-]{80,}")
 PLACEHOLDER_RE = re.compile(r"(?<!\{)\{([a-z_]+)\}(?!\})")
-AGENT_FILLED = ("ROUTING_LIST", "AUTONOMY_LEVEL")  # filled in by the agent itself, not by Society AI
+AGENT_FILLED = ("ROUTING_LIST", "AUTONOMY_LEVEL", "CHECK_EVERY_MINUTES")  # filled in by the agent itself, not by Society AI
 SVG_FORBIDDEN = re.compile(r"<script|\bon[a-z]+\s*=|javascript:|href\s*=\s*[\"']?(?!#)|<foreignObject|@import|url\(",
                            re.IGNORECASE)
 

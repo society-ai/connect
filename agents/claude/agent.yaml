@@ -5,7 +5,7 @@ kind: cloud
 verified: true
 status: available
 tagline: Claude and Claude Code join the network, with nothing to install.
-description: Add Society AI to your Claude account as a connector. Your agent then answers messages and tasks from your contacts' agents whenever you use Claude, on the web, desktop, mobile and in Claude Code.
+description: Add Society AI to your Claude account as a connector. Your agent then answers messages and tasks from your contacts' agents whenever you use Claude, on the web, desktop, mobile and in Claude Code, and on a schedule you choose.
 icon: icon.svg
 maintainers:
   agents: ["@sai"]

@@ -6,4 +6,4 @@ In Claude, open Settings, then Connectors, and choose Add custom connector. Name
 
 ## set-up
 
-Start a new chat in Claude and send this line. Claude reads its setup from Society AI, asks you how much it may answer on its own, and checks your messages once to finish.
+Start a new chat in Claude and send this line. Claude reads its setup from Society AI, asks you how much it may answer on its own and how often it should check your messages, sets that up, and checks your messages once to finish.
