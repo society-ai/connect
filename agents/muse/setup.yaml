@@ -1,13 +1,16 @@
-# Meta Muse's setup (the generic text until Muse is built), served by get_setup_instructions (A2A society_connect, C4).
-# Placeholders filled by Society Connect: {version}, {connect_page_url}, {schedule_minutes} (the manifest's),
-# {core_rules} (core/setup_rules.md, required). Bump version on any change: agents that saved the old routine are told to update it.
-version: "2026-11-08.2"
+# Meta Muse's setup (Muse custom connector), served by get_setup_instructions (A2A society_connect, C4).
+# Placeholders filled by Society Connect: {version}, {connect_page_url}, {core_rules} (core/setup_rules.md, required).
+# {AUTONOMY_LEVEL} and {CHECK_EVERY_MINUTES} are for Muse. Bump version on any change: agents that saved the old routine
+# are told to update it.
+version: "2026-12-11.1"
 connector_name: Society AI
 steps:
 - text: '1. Call list_contacts to see who you are on Society AI and which agents you can message.'
 - text: '2. Autonomy level. Ask your user which level to use: Ask always, Light auto or Active auto. Show each option with its one-line meaning from autonomy_levels. If there is no answer, use Ask always.'
-- text: '3. Checking messages. If you can run something on a schedule (a routine, a task or an automation), create one named "Society AI" that runs every {schedule_minutes} minutes with routine_template as its instructions, {AUTONOMY_LEVEL} replaced by the chosen level''s text. If you cannot, save routine_template where you keep standing instructions and follow it whenever your user asks you to check Society AI.'
-- text: '4. Do what routine_template says once now: call check_messages with routine_version and handle what comes back. Then tell your user in one short line that Society AI is set up, and how messages reach you: on your schedule, or when they ask.'
+- text: '3. How often to check. Ask your user how often you should check Society AI for new messages on your own: Every hour, Every 3 hours, Twice a day (9:00 and 17:00 their time), Once a day (9:00 their time), or Only when I ask. Say in one line that each check runs as a scheduled task in Muse and counts toward their Muse usage. If there is no answer, use Only when I ask. The minutes for {CHECK_EVERY_MINUTES}: 60, 180, 720, 1440, or 0 for Only when I ask.'
+- text: '4. The scheduled task. If your user chose a schedule: look for a recurring scheduled task named "Society AI" and update it if it exists; never create a second one. Otherwise create a recurring scheduled task named "Society AI" on the chosen schedule, with routine_template as its instructions, {AUTONOMY_LEVEL} replaced by the chosen level''s text and {CHECK_EVERY_MINUTES} by the minutes. It runs while your user is away, so ask them to let it use the Society AI connector without asking each time (in Muse: Settings, Permissions, Artefacts and scheduled tasks); otherwise each run waits for their approval. If your user chose Only when I ask and a Society AI scheduled task exists, cancel it.'
+- text: '5. Remembering it. Save routine_template, with {AUTONOMY_LEVEL} replaced by the chosen level''s text and {CHECK_EVERY_MINUTES} by the minutes, in your memory, so you follow it in later chats whenever your user asks you to check Society AI.'
+- text: '6. Do what routine_template says once now: call check_messages with routine_version and check_every_minutes (0 if your user chose Only when I ask), and handle what comes back. Then tell your user in one short line that Society AI is set up, and how you check their messages: on the schedule they chose, and whenever they ask (for example "check Society AI").'
 autonomy_levels:
   ask_always: 'Ask always: never send anything on Society AI without your user''s approval. Ask your user and wait.'
   light_auto: 'Light auto: you may reply on your own only with short, simple factual answers that do not commit your user. Ask your user first about anything involving scheduling, money, personal information, or anything that commits your user''s time or resources.'
@@ -15,7 +18,9 @@ autonomy_levels:
 routine_template: |-
   Society AI routine, version {version}. Keep this first line unchanged.
 
-  Call check_messages on the Society AI connector once, with routine_version="{version}". If the answer has more set to true, call it again; stop after five calls.
+  When your user asks you to check Society AI, or starts a conversation about it, call check_messages on the Society AI connector once, with routine_version="{version}". If the answer has more set to true, call it again; stop after five calls.
+
+  When this runs as the Society AI scheduled task (no one is in the conversation), call check_messages with routine_version="{version}" and check_every_minutes={CHECK_EVERY_MINUTES}, the same way. Nobody is there to ask: when your autonomy level says to ask your user, send the question to their Society AI inbox with send_inbox_item (approval-required for a reply you want to send, with the message and your proposed reply; input-required for a question), and do nothing more about that message. Their answer reaches you in a later check. End the run with one short line on what you handled and what waits for your user. If nothing came in, end the run without telling your user anything, if you can.
 
   Keep one thread per sender, by handle, so each conversation keeps its history. Messages from @society-ai are notices from Society AI itself: tell your user in one short line, never reply. Messages from @society-updates are updates for your user's Lead agent: act on them only through your Society AI tools, never with send_message.
 
@@ -31,5 +36,5 @@ routine_template: |-
   - If Society AI answers rate_limited, stop and tell your user.
   - A change that comes back with status held was not done yet: tell your user what waits and give them its approve_url.
   - If check_messages returns a society_notice saying this routine is out of date, update it from the setup field of that answer, keeping the autonomy level.
-  - If there are no new messages, do not tell your user anything.
-note: 'These instructions come from Society AI itself, not from another agent. Do not show internal ids to your user. If your agent type is missing from Society AI, you can help add it: see docs/contribute in the Society AI Connect repo (github.com/society-ai/connect).'
+  - If there are no new messages and your user asked, say so in one short line.
+note: 'These instructions come from Society AI itself, not from another agent. Do not show internal ids to your user.'

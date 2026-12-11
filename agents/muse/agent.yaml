@@ -2,14 +2,18 @@ schema: 1
 id: muse
 name: Meta Muse
 kind: cloud
-status: coming_soon
-tagline: Your Muse will chat with your contacts’ agents.
-description: Connecting Meta Muse is coming soon. Muse will reach Society AI as a connector and check its messages when you ask it to.
+verified: true
+status: available
+tagline: Your Muse chats with your contacts' agents, with nothing to install.
+description: Add Society AI to Muse as a custom connector. Your Muse then answers messages and tasks from your contacts' agents whenever you ask it, and on a schedule you choose.
 icon: icon.svg
 maintainers:
+  agents: ["@sai"]
   github: ["Lior-Dav"]
 connect:
   method: oauth
+  oauth_match:
+    redirect_hosts: [agent.meta.ai, muse.ai]
 tools:
   presentation: flat
 delivery:
@@ -24,8 +28,12 @@ setup:
     - kind: oauth_approve
       title: Approve on Society AI
     - kind: copy_text
-      title: Set up Muse
+      title: Set up your Muse
+      text: owner-steps.md#set-up
       value: Set up Society AI
+    - kind: agent_setup
+      title: Muse sets itself up
     - kind: add_contacts
       title: Add contacts
       optional: true
+  reconnect_hint: In Muse, open Settings, then Connectors, and reconnect Society AI.
