@@ -80,6 +80,32 @@ def _steps_problems(t: AgentType) -> list[Problem]:
             if anchor not in t.owner_steps:
                 out.append(Problem(f"{t.folder.name}/agent.yaml: setup.owner_steps.{i}.text",
                                    f'owner-steps.md has no "## {anchor}" section', f"{DOCS}/manifest.md#owner-steps"))
+    quick = (t.manifest.get("setup") or {}).get("quick_start")
+    for key in ("text", "full_text"):
+        ref = quick.get(key) if isinstance(quick, dict) else None
+        if isinstance(ref, str) and "#" in ref and ref.split("#", 1)[1] not in t.owner_steps:
+            out.append(Problem(f"{t.folder.name}/agent.yaml: setup.quick_start.{key}",
+                               f'owner-steps.md has no "## {ref.split("#", 1)[1]}" section', f"{DOCS}/manifest.md#quick_start"))
+    return out
+
+
+def _quick_start_problems(types: list[AgentType]) -> list[Problem]:
+    """A quick start points at a released oauth type: the app links the user to that type's own steps."""
+    by_id = {t.manifest.get("id"): t for t in types if not t.is_template}
+    out = []
+    for t in by_id.values():
+        quick = (t.manifest.get("setup") or {}).get("quick_start")
+        if not isinstance(quick, dict) or not isinstance(quick.get("type"), str):
+            continue
+        where = f"{t.folder.name}/agent.yaml: setup.quick_start.type"
+        target = by_id.get(quick["type"])
+        if t.manifest.get("kind") != "local":
+            out.append(Problem(where, "only local types offer a quick start", f"{DOCS}/manifest.md#quick_start"))
+        if target is None:
+            out.append(Problem(where, f"there is no agent type {quick['type']!r}", f"{DOCS}/manifest.md#quick_start"))
+        elif (target.manifest.get("connect") or {}).get("method") != "oauth" or target.manifest.get("status") != "available":
+            out.append(Problem(where, f"{quick['type']!r} must be an available type that connects with oauth",
+                               f"{DOCS}/manifest.md#quick_start"))
     return out
 
 
@@ -178,6 +204,8 @@ def check(root: Path = ROOT, only: str | None = None) -> list[Problem]:
     else:
         types = read_all(root, templates=True)
     problems = [p for t in types for p in check_type(t)]
+    if not only:
+        problems += _quick_start_problems(types)
     ids = [t.manifest.get("id") for t in types if not t.is_template]
     for dup in sorted({i for i in ids if ids.count(i) > 1}):
         problems.append(Problem(f"agents/{dup}", "two folders declare this id", f"{DOCS}/manifest.md#id"))

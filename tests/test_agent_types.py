@@ -42,7 +42,7 @@ class EveryType(unittest.TestCase):
 
     def test_the_launch_types(self):
         ids = {t.id for t in registry.read_all(ROOT)}
-        self.assertEqual(ids, {"grok_bot", "claude_code", "muse", "generic_mcp", "generic_cli", "codex", "gemini_cli", "chatgpt_dot"})
+        self.assertEqual(ids, {"grok_bot", "claude", "claude_code", "muse", "generic_mcp", "generic_cli", "codex", "gemini_cli", "chatgpt_dot"})
 
 
 @unittest.skipUnless(TOOLS, "pip install -r requirements-dev.txt")
@@ -52,7 +52,7 @@ class Registry(unittest.TestCase):
 
     def test_verified_first_generic_last_templates_never(self):
         ids = [t["id"] for t in self.reg["types"]]
-        self.assertEqual(ids[:2], ["claude_code", "grok_bot"])
+        self.assertEqual(ids[:3], ["claude", "claude_code", "grok_bot"])
         self.assertEqual(set(ids[-2:]), {"generic_cli", "generic_mcp"})
         self.assertFalse(any(i.startswith("template") for i in ids))
 
@@ -148,6 +148,21 @@ class ChecksTeach(unittest.TestCase):
     def test_a_missing_owner_steps_section_is_named(self):
         (self.tmp / "agents" / "grok_bot" / "owner-steps.md").write_text("# nothing\n")
         self.assertTrue(any('no "## add-connector" section' in p for p in self.problems("grok_bot")))
+
+    def test_a_quick_start_must_point_at_a_released_oauth_type(self):
+        self.edit("claude_code", lambda d: d["setup"]["quick_start"].update(type="nope"))
+        self.assertTrue(any("no agent type 'nope'" in p for p in map(str, manifests.check(self.tmp))))
+        self.edit("claude_code", lambda d: d["setup"]["quick_start"].update(type="codex"))
+        self.assertTrue(any("'codex' must be an available type that connects with oauth" in p
+                            for p in map(str, manifests.check(self.tmp))))
+        self.edit("claude_code", lambda d: d["setup"]["quick_start"].update(type="muse"))  # coming soon
+        self.assertTrue(any("'muse' must be" in p for p in map(str, manifests.check(self.tmp))))
+
+    def test_a_quick_start_names_its_owner_steps_sections(self):
+        path = self.tmp / "agents" / "claude_code" / "owner-steps.md"
+        path.write_text(path.read_text().replace("## full-features", "## something-else"))
+        self.assertTrue(any('setup.quick_start.full_text: owner-steps.md has no "## full-features" section' in p
+                            for p in self.problems("claude_code")))
 
     def test_every_problem_links_a_doc(self):
         self.edit("grok_bot", lambda d: d.update(price=5))

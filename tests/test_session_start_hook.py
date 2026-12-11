@@ -45,5 +45,11 @@ class OtherAgentsWork(unittest.TestCase):
         self.assertNotIn("TASK-SECRET-1", run_hook(dispatched=True))
 
 
+class ClaudeConnector(unittest.TestCase):
+    def test_every_session_is_told_the_claude_connector_is_another_agent(self):
+        for dispatched in (False, True):
+            self.assertIn(hook.CONNECTOR_NOTE, run_hook(dispatched=dispatched))
+
+
 if __name__ == "__main__":
     unittest.main()

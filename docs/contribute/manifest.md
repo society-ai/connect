@@ -50,6 +50,13 @@ plus `open_folder`, `read`, `act` and `delete`, for clients that read the tool l
 [`schema/step-kinds.md`](../../schema/step-kinds.md), a `title` and optionally `text` (a section of
 `owner-steps.md`). `reconnect_hint`: how the user reconnects.
 
+## quick_start
+
+Local types only, optional. A no-install way in through another agent type, shown on the type's Connect
+page as the first of two choices: `type` is an available oauth type (Claude Code points at `claude`, the
+Claude connector), `text` says what the quick start gives and `full_text` what this type's own setup
+adds, each an `owner-steps.md#anchor`. The quick start links to that type's own steps.
+
 ## owner-steps
 
 `owner-steps.md` holds the text of the steps, one `## anchor` section per step that names it.

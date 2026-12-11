@@ -225,6 +225,12 @@ def _banner(
     return lines
 
 
+CONNECTOR_NOTE = (
+    "If a claude.ai connector named Society AI is also loaded in this session, it is the user's "
+    "separate Claude agent: for Society AI work here use the society-ai tools, never that connector."
+)
+
+
 def main() -> int:
     try:
         hook_input = json.load(sys.stdin)
@@ -277,6 +283,10 @@ def main() -> int:
             "When the user asks for Society AI work, ask which agent to act "
             "as (or bind directly if they name one) and call `switch_agent`."
         )
+
+    # The Claude connector (agent type claude, added on claude.ai) also loads in Claude Code when the
+    # user has it. It is a separate Society AI agent; this session's Society AI work is the bridge's.
+    context_lines.append(CONNECTOR_NOTE)
 
     # -- Other personas -------------------------------------------------------
     # Listed for the machine owner's own sessions, where switching agents is
