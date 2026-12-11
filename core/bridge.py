@@ -81,6 +81,7 @@ from core.attachments import FILES_DIRNAME, Attachment, fetch_all, parse_file_pa
 from core.chat_context import chat_headers, valid_chat_id
 from core.dispatch_journal import DispatchJournal
 from core import task_sessions as ts
+from core import git_state
 from core.install_identity import install_identity
 from typing import Any, Optional
 
@@ -832,6 +833,14 @@ class Bridge:
         # Claude session id -> the lock around a turn the bridge runs in an owner's closed session
         # (`claude -p --resume`): never two at once on one transcript.
         self._owner_session_locks: dict[str, asyncio.Lock] = {}
+        # Where each task's code stands (SAI-54): read after every turn of the owner's task
+        # sessions, reported when it changed ((agent task, repo) -> the last report sent).
+        self._git_reports: dict[tuple[str, str], dict] = {}
+        self._git_locks: dict[str, asyncio.Lock] = {}
+        # The owner's own Claude Code sessions that are a task's working session (Claude session
+        # id -> agent task), learned from the task's dispatches: their turns report too. Kept on disk.
+        self._owner_task_sessions_path = os.path.join(self.ctx.state_dir, "owner_task_sessions.json")
+        self._owner_task_sessions: dict[str, str] = self._load_owner_task_sessions()
         if TRACKING_ENABLED and self.ctx.token and self._runner is None:
             from core.hook_common import discover_personas
             from agents.claude_code.runner.session_tracker import SessionTrackerRunner
@@ -1628,6 +1637,87 @@ class Bridge:
         except Exception as e:  # noqa: BLE001
             logger.info("Task session report for %s failed: %s", agent_task_id, e)
         return None
+
+    # -- Where a task's code stands (SAI-54) ----------------------------------
+
+    def _load_owner_task_sessions(self) -> dict[str, str]:
+        try:
+            data = json.loads(pathlib.Path(self._owner_task_sessions_path).read_text())
+        except (OSError, ValueError):
+            return {}
+        return {str(k): str(v) for k, v in data.items()} if isinstance(data, dict) else {}
+
+    def _remember_owner_task_session(self, session_id: str, agent_task_id: Optional[str]) -> None:
+        """The owner's Claude Code session ``session_id`` works on ``agent_task_id`` (None: no more)."""
+        known = self._owner_task_sessions
+        if agent_task_id:
+            if known.get(session_id) == agent_task_id:
+                return
+            known.pop(session_id, None)
+            known[session_id] = agent_task_id
+            while len(known) > 200:  # the oldest first
+                known.pop(next(iter(known)))
+        else:
+            if session_id not in known:
+                return
+            known.pop(session_id)
+        try:
+            tmp = self._owner_task_sessions_path + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump(known, f)
+            os.replace(tmp, self._owner_task_sessions_path)
+        except OSError as e:
+            logger.info("Could not save the owner's task sessions: %s", e)
+
+    def _git_folder(self, session_id: str, hook_cwd: str) -> Optional[tuple[str, str]]:
+        """(agent task, folder) when ``session_id`` is one of the owner's task sessions: one this
+        bridge runs for a task (its worktree), or the owner's own session linked to a task (its
+        folder). None for anything else; a contact's session never reports."""
+        mgr = self._session_mgr
+        key = mgr.key_for_session(session_id) if mgr is not None else None
+        rec = mgr.get(key) if key else None
+        if rec is not None:
+            if not rec.agent_task_id or rec.permission is not None or rec.sender_group or not rec.worktree:
+                return None
+            return rec.agent_task_id, rec.worktree
+        task = self._owner_task_sessions.get(session_id)
+        return (task, hook_cwd) if task and hook_cwd else None
+
+    async def _report_git_after_turn(self, session_id: str, hook_cwd: str) -> None:
+        """Read git where the task session works and report it when it changed. Never raises."""
+        try:
+            found = self._git_folder(session_id, hook_cwd)
+            if found is None:
+                return
+            agent_task_id, folder = found
+            async with self._git_locks.setdefault(agent_task_id, asyncio.Lock()):
+                state = await asyncio.to_thread(git_state.read, folder)
+                if state is None:
+                    return
+                report = state.report()
+                if self._git_reports.get((agent_task_id, state.repo)) == report:
+                    return
+                if await self._send_git_state(agent_task_id, report):
+                    self._git_reports[(agent_task_id, state.repo)] = report
+        except Exception:  # noqa: BLE001
+            logger.exception("Reading the git state after a turn of %s failed", session_id[:8])
+
+    async def _send_git_state(self, agent_task_id: str, report: dict) -> bool:
+        """Report one repository's state on the task, as the runtime. True when Society AI answered
+        (taken, or refused for good: sending it again each turn would not change that)."""
+        try:
+            resp = await _get_http_client().put(
+                f"{self.ctx.api_url}/api/v1/agent-tasks/{agent_task_id}/git",
+                json={"source": "runtime", "repos": [report]},
+                headers={"Authorization": f"Bearer {self.ctx.token}", "Content-Type": "application/json",
+                         "User-Agent": f"society-ai-connect/{__version__}"},
+            )
+        except Exception as e:  # noqa: BLE001
+            logger.info("Git state for task %s not sent: %s", agent_task_id, e)
+            return False
+        if resp.status_code >= 400:
+            logger.info("Git state for task %s not taken (HTTP %s)", agent_task_id, resp.status_code)
+        return resp.status_code < 500
 
     async def _link_after_delivery(self, rec, agent_task_id: str, *, replace: bool,
                                    delivered_through: Optional[str]) -> None:
@@ -2472,6 +2562,8 @@ class Bridge:
             waiter = self._direct_turn_events.get(session_id)
             if waiter is not None:
                 waiter.set()
+            # A task session's turn ended: where the task's code stands now (SAI-54). Never blocks the hook.
+            asyncio.ensure_future(self._report_git_after_turn(session_id, str(params.get("cwd") or "")))
 
         # A session the owner started in Claude Code, for this agent, that the
         # platform said is mirrored and tracked (D36, D37): ship it from now on.
@@ -3251,11 +3343,15 @@ class Bridge:
                     logger.warning("Task %s: session %s names folder %s, which is not where its transcript is",
                                    agent_task_id, ws.session_id[:8], cwd)
                     cwd = None
+                if cwd:
+                    # The owner works on the task in that session: its turns report the task's git state.
+                    self._remember_owner_task_session(ws.session_id, str(agent_task_id))
                 if cwd and await self._task_turn_in_owner_session(
                         task_id, agent_task_id, ws, cwd, content, history_through):
                     return
                 # Its folder is gone or not its own, or its turn failed: a new session here replaces it
                 # (reported after delivery), so later dispatches do not fail on it again.
+                self._remember_owner_task_session(ws.session_id, None)
                 task_plan = ts.REPLACE
             if task_plan == ts.FRESH:
                 await mgr.restart_fresh(work_item_key)
