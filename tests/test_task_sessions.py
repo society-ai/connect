@@ -434,6 +434,28 @@ class Route(unittest.TestCase):
         ask.assert_not_awaited()
         self.assertEqual(self.b._session_mgr.ensure_session.await_args.args[0], TASK)
 
+    def test_a_comment_on_the_task_goes_to_its_working_session_and_reports_delivery(self):
+        # Society AI's task model A3: not a background turn in the bridge's own session.
+        self.b._session_mgr.ensure_session = mock.AsyncMock(side_effect=AssertionError("no launch"))
+        ask = mock.AsyncMock(return_value="Read it.")
+        work = pathlib.Path(self._tmp.name) / "work"
+        work.mkdir(exist_ok=True)
+        transcript = ts.PROJECTS_DIR / ts.project_dir_name(str(work)) / f"{SID}.jsonl"
+        self.b._session_mgr.get = mock.Mock(return_value=None)
+        self.b._session_mgr.resolve = mock.Mock(side_effect=lambda k: k)
+        self.b._session_mgr.owner_permission_mode = mock.Mock(return_value="default")
+        with mock.patch.object(ts, "find_transcript", lambda sid: transcript), \
+                mock.patch.object(ts, "transcript_cwd", lambda path: str(work)), \
+                mock.patch("agents.claude_code.runner.direct_reply.ask_closed_session", ask):
+            run(self.b._execute_via_session(
+                "t1", TASK, "title", "New comment from Lior", kind="trigger", sender=OWNER, agent_task_id=TASK,
+                history_through="2026-12-06T13:00:00+00:00",
+                working_session={"session_id": SID, "machine_id": HERE}, working_session_known=True,
+            ))
+        self.assertEqual(ask.await_args.args[1], "New comment from Lior")
+        self.b._report_task_session.assert_awaited_once_with(
+            TASK, SID, delivered_through="2026-12-06T13:00:00+00:00")
+
     def test_a_failed_turn_in_the_owners_session_falls_back_to_a_new_one(self):
         from agents.claude_code.runner import direct_reply as dr
 
@@ -509,3 +531,20 @@ class Route(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReachesTaskContext(unittest.TestCase):
+    """Which owner dispatches about a task go to its working session (task model A3)."""
+
+    def test_the_tasks_work_and_what_happens_on_it(self):
+        for role in ("assignee", "reviewer", None):
+            self.assertTrue(bridge._reaches_task_context({"cause": "task", "role": role}, {}), role)
+
+    def test_an_answer_about_the_task(self):
+        self.assertTrue(bridge._reaches_task_context({"cause": "inbox"}, {"agent_task_id": TASK}))
+        self.assertFalse(bridge._reaches_task_context({"cause": "inbox"}, {}))
+
+    def test_not_open_work_nor_a_former_assignee(self):
+        for role in ("pool", "former_assignee"):
+            self.assertFalse(bridge._reaches_task_context({"cause": "task", "role": role}, {}), role)
+        self.assertFalse(bridge._reaches_task_context({"cause": "message"}, {"agent_task_id": TASK}))

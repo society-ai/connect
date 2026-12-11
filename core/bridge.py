@@ -248,6 +248,17 @@ async def claude_cli_version_async() -> str | None:
 
 # -- JWT token exchange -------------------------------------------------------
 
+
+def _reaches_task_context(frame: dict, metadata: dict) -> bool:
+    """Whether an owner's dispatch about a task goes to the task's working session (SAI-47; Society
+    AI's task model §3.6, A3): its work (assignee, reviewer), and what reaches its context: comments,
+    blocked, done, answers to what the agent asked about the task. Not open work (``pool``: not the
+    agent's yet), and not a former assignee's notice (it must not open a session for the task)."""
+    cause = frame.get("cause")
+    if cause == "inbox":
+        return bool(metadata.get("agent_task_id"))
+    return cause == "task" and frame.get("role") not in ("pool", "former_assignee")
+
 async def exchange_api_key_for_jwt(api_key: str, api_url: str = AGENT_ROUTER_API_URL) -> str:
     """Exchange a Society AI API key (sai_...) for a short-lived WS JWT.
 
@@ -1228,8 +1239,7 @@ class Bridge:
                 await self._send_task_complete(task_id, "Noted.")
                 self._finish_dispatch(task_id)
                 return
-            if (agent_task_id and frame is not None and frame.get("cause") == "task"
-                    and frame.get("role") in ("assignee", "reviewer")):
+            if agent_task_id and frame is not None and _reaches_task_context(frame, metadata):
                 try:
                     owner_choice = await self._hold_for_working_session(task_id, metadata, agent_task_id, frame)
                 except asyncio.CancelledError:
@@ -1293,6 +1303,10 @@ class Bridge:
                             )
                         protocol_text = ""
                         standing_text = ""
+                        # Everything about a task reaches the agent's context for it (Society AI's
+                        # task model §3.6, A3): comments, blocked, done and answers about the task
+                        # go to its working session like the work itself, and report their delivery.
+                        task_context = False
                         if frame is not None:
                             # v0.10: everything derives from frame FIELDS —
                             # no text sniffing. Session kind comes from the
@@ -1315,6 +1329,10 @@ class Bridge:
                                 kind = "chat"
                             else:
                                 kind = "trigger"
+                            # Open work (pool) is not the agent's yet, and a former assignee's
+                            # notice must not open a session for a task it no longer works on.
+                            task_context = bool(agent_task_id and sender.is_owner) and _reaches_task_context(
+                                frame, metadata)
                             standing_text, content = self._render_composed_prompt(
                                 metadata, frame, work_text
                             )
@@ -1380,9 +1398,10 @@ class Bridge:
                             delivery_chat_id=delivery_chat_id,
                             attachments=attachments,
                             inbox_chat=inbox_chat,
-                            agent_task_id=agent_task_id if kind == "task_assigned" else None,
+                            agent_task_id=agent_task_id if kind == "task_assigned" or task_context else None,
                             task_identifier=(
-                                (frame or {}).get("task_identifier") if kind == "task_assigned" else None
+                                (frame or {}).get("task_identifier")
+                                if kind == "task_assigned" or task_context else None
                             ),
                             # The agent's model and effort on Society AI.
                             model=metadata.get("session_model") or "",
@@ -3326,7 +3345,9 @@ class Bridge:
         # The owner's task work: the task's working session decides the session (SAI-47).
         task_plan = None
         ws = None
-        if (kind == "task_assigned" and agent_task_id and not inbox_chat
+        # agent_task_id is passed only for the task's own dispatches: its work, and what reaches its
+        # context (comments, blocked, done, answers about it).
+        if (agent_task_id and not inbox_chat
                 and (sender is None or sender.is_owner)):
             from agents.claude_code.runner.session_tracker import running_session
 
