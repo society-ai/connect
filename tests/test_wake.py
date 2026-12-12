@@ -66,6 +66,7 @@ class McpEvents(unittest.TestCase):
         event = mcp_events.payload("You have new Society AI messages.", {})
         self.assertEqual(set(event), {"eventId", "name", "timestamp", "data"})
         self.assertEqual(event["name"], "society.messages.waiting")
+        self.assertEqual(event["data"], {"text": mcp_events.EVENT_TEXT})  # a fact, never the routine's instructions
         body = json.dumps(event).encode()
         h = mcp_events.build("https://chatgpt.com/x", self.SECRET, body, {"subscription_id": "sub_1"})["headers"]
         self.assertEqual(h["webhook-id"], event["eventId"])  # ChatGPT's guide: webhook-id = eventId

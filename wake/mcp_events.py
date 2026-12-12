@@ -20,6 +20,9 @@ from datetime import datetime, timezone
 
 SECRET_PREFIX = "whsec_"
 EVENT_NAME = "society.messages.waiting"
+# The event's whole content: a fact, never instructions (ChatGPT's guide: no instructions to the model inside an
+# event payload). What to do is in the event's description (events/list) and in the task the agent set up.
+EVENT_TEXT = "New Society AI messages are waiting."
 SUBSCRIPTION_HEADER = "X-MCP-Subscription-Id"
 
 
@@ -49,12 +52,13 @@ def headers(secret: str, msg_id: str, ts: int, body: bytes, subscription_id: str
 
 
 def payload(text: str, state: dict) -> dict:
-    """The event body: one event, no message content beyond the fixed wake-up text."""
+    """The event body: one event with the fixed EVENT_TEXT (the doorbell's wake-up text, which is written as
+    instructions for webhook-triggered routines, is not used here) and no message content."""
     return {
         "eventId": f"evt_{secrets.token_hex(12)}",
         "name": EVENT_NAME,
         "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "data": {"text": text},
+        "data": {"text": EVENT_TEXT},
     }
 
 

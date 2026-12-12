@@ -155,8 +155,8 @@ class ChecksTeach(unittest.TestCase):
         self.edit("claude_code", lambda d: d["setup"]["quick_start"].update(type="codex"))
         self.assertTrue(any("'codex' must be an available type that connects with oauth" in p
                             for p in map(str, manifests.check(self.tmp))))
-        self.edit("claude_code", lambda d: d["setup"]["quick_start"].update(type="chatgpt_dot"))  # coming soon
-        self.assertTrue(any("'chatgpt_dot' must be" in p for p in map(str, manifests.check(self.tmp))))
+        self.edit("claude_code", lambda d: d["setup"]["quick_start"].update(type="codex"))  # coming soon
+        self.assertTrue(any("'codex' must be" in p for p in map(str, manifests.check(self.tmp))))
 
     def test_a_quick_start_names_its_owner_steps_sections(self):
         path = self.tmp / "agents" / "claude_code" / "owner-steps.md"

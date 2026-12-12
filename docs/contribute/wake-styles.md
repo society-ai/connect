@@ -23,7 +23,10 @@ With `mcp_events` the user pastes nothing: the agent's app subscribes over MCP w
 secret, Society Connect checks the URL with a signed verification challenge, and the app keeps the
 subscription alive by subscribing again before it lapses. Only URLs under the manifest's `match` prefixes
 are accepted, and only public addresses are ever called. `delivery.min_wake_seconds` spaces wake-ups to
-the vendor's run limit (ChatGPT allows 30 runs an hour: 120 seconds).
+the vendor's run limit (ChatGPT allows 30 runs an hour: 120 seconds). The event's text is a fixed fact
+(`EVENT_TEXT`), never instructions: what to do lives in the event's description and in the task the agent
+set up. A delivery answered 410 means the app dropped the subscription, so Society Connect stops ringing
+until it subscribes again.
 
 These modules are the only code from this repo that runs on Society AI's servers. They get the URL,
 the key, the fixed body and their own small state, nothing else: no database, no tokens, no message

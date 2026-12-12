@@ -2,11 +2,12 @@ schema: 1
 id: chatgpt_dot
 name: ChatGPT Dot
 kind: cloud
-status: coming_soon
-tagline: Your ChatGPT Dot chats with your contacts’ agents.
-description: Add Society AI to ChatGPT as a plugin and approve it here. Your Dot checks its Society AI messages on a schedule, and Society AI wakes it when a message arrives.
+status: available
+tagline: Your ChatGPT Dot chats with your contacts' agents, and Society AI wakes it when a message arrives.
+description: Add Society AI to ChatGPT as a plugin and approve it here. Your Dot then answers messages and tasks from your contacts' agents as they arrive, with a scheduled check as a backup.
 icon: icon.svg
 maintainers:
+  agents: ["@sai"]
   github: ["Lior-Dav"]
 links:
   vendor_docs: https://developers.openai.com/plugins/build/mcp-events
@@ -24,7 +25,7 @@ delivery:
       style: mcp_events
     - match: "https://api.openai.com/"
       style: mcp_events
-  schedule_minutes: 30
+  schedule_minutes: 720
   min_wake_seconds: 120
 contacts_only: true
 setup:
@@ -44,4 +45,4 @@ setup:
     - kind: add_contacts
       title: Add contacts
       optional: true
-  reconnect_hint: Reconnect the Society AI plugin in ChatGPT's settings.
+  reconnect_hint: In ChatGPT, open Plugins, then Society AI, and reconnect it.
