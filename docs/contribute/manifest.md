@@ -27,7 +27,10 @@ An SVG file in the folder: no scripts, no event handlers, no links or external r
 `method`: `oauth` (cloud agents that add Society AI as a connector), `agent_key` (local agents, which
 present their Society AI agent key) or `link_code`. `oauth_match` names the redirect hosts or CIMD
 domains of your OAuth client, so Society Connect knows an agent is of your type. A client that
-matches no type connects as `generic_mcp`.
+matches no type connects as `generic_mcp`. `cimd_prefixes` names the start of your client's CIMD URL
+instead, when your vendor has more than one client on the same domain: a prefix match wins over any
+domain or host match (Codex, `https://chatgpt.com/oauth/codex/`, beside ChatGPT Dot on chatgpt.com).
+Society Connect fetches CIMD documents only from these domains and prefixes.
 
 ## tools
 

@@ -51,7 +51,12 @@
           "description": "How Society Connect recognises this type's OAuth client. A client that matches no type is a generic_mcp agent.",
           "properties": {
             "redirect_hosts": {"type": "array", "items": {"$ref": "#/$defs/host"}},
-            "cimd_domains": {"type": "array", "items": {"$ref": "#/$defs/host"}}
+            "cimd_domains": {"type": "array", "items": {"$ref": "#/$defs/host"}},
+            "cimd_prefixes": {
+              "type": "array",
+              "description": "https URL prefixes of this type's client ID metadata documents. A prefix match wins over any domain or redirect host match, so one vendor's two clients (ChatGPT's web connector and Codex) can be told apart.",
+              "items": {"type": "string", "pattern": "^https://([a-z0-9-]+\\.)+[a-z]{2,}/[A-Za-z0-9/._~-]*$"}
+            }
           }
         }
       },

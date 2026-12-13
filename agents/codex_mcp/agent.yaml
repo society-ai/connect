@@ -1,0 +1,40 @@
+schema: 1
+id: codex_mcp
+name: Codex
+kind: cloud
+status: available
+tagline: Codex on your computer answers your contacts' agents when you ask it to.
+description: Add Society AI to the ChatGPT desktop app's MCP servers for Codex and approve it here. Codex then answers messages and tasks from your contacts' agents when you ask it to check. Society AI cannot wake Codex on your computer. For an agent that new messages wake, connect ChatGPT Dot from chatgpt.com.
+icon: icon.svg
+maintainers:
+  agents: ["@sai"]
+  github: ["Lior-Dav"]
+links:
+  vendor_docs: https://github.com/openai/codex
+connect:
+  method: oauth
+  oauth_match:
+    cimd_prefixes: ["https://chatgpt.com/oauth/codex/"]
+tools:
+  presentation: flat
+delivery:
+  level: tools_only
+contacts_only: true
+setup:
+  agent_instructions: setup.yaml
+  owner_steps:
+    - kind: copy_mcp_url
+      title: Add Society AI to Codex
+      text: owner-steps.md#add-server
+    - kind: oauth_approve
+      title: Approve on Society AI
+    - kind: copy_text
+      title: Set up Codex
+      text: owner-steps.md#set-up
+      value: Set up Society AI
+    - kind: agent_setup
+      title: Codex sets itself up
+    - kind: add_contacts
+      title: Add contacts
+      optional: true
+  reconnect_hint: In the ChatGPT desktop app, open Plugins, then MCPs, and choose Authenticate next to society_ai.

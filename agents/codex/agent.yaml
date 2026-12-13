@@ -26,6 +26,10 @@ permissions:
   network: []
   files: ["{agent_folder}"]
 setup:
+  quick_start:
+    type: codex_mcp
+    text: owner-steps.md#quick-start
+    full_text: owner-steps.md#full-features
   owner_steps:
     - kind: agent_key
       title: Create the agent

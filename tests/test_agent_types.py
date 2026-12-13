@@ -42,7 +42,7 @@ class EveryType(unittest.TestCase):
 
     def test_the_launch_types(self):
         ids = {t.id for t in registry.read_all(ROOT)}
-        self.assertEqual(ids, {"grok_bot", "claude", "claude_code", "muse", "generic_mcp", "generic_cli", "codex", "gemini_cli", "chatgpt_dot"})
+        self.assertEqual(ids, {"grok_bot", "claude", "claude_code", "muse", "generic_mcp", "generic_cli", "codex", "codex_mcp", "gemini_cli", "chatgpt_dot"})
 
 
 @unittest.skipUnless(TOOLS, "pip install -r requirements-dev.txt")
@@ -157,6 +157,19 @@ class ChecksTeach(unittest.TestCase):
                             for p in map(str, manifests.check(self.tmp))))
         self.edit("claude_code", lambda d: d["setup"]["quick_start"].update(type="codex"))  # coming soon
         self.assertTrue(any("'codex' must be" in p for p in map(str, manifests.check(self.tmp))))
+
+    def test_codex_is_told_apart_from_chatgpt_dot_and_offered_as_the_codex_quick_start(self):
+        types = {t.id: t.manifest for t in registry.read_all()}
+        codex = types["codex_mcp"]["connect"]["oauth_match"]
+        self.assertEqual(codex, {"cimd_prefixes": ["https://chatgpt.com/oauth/codex/"]})
+        self.assertEqual(types["codex"]["setup"]["quick_start"]["type"], "codex_mcp")
+        self.assertEqual(types["codex_mcp"]["delivery"]["level"], "tools_only")
+        wake = [w["match"] for w in types["chatgpt_dot"]["delivery"]["wake"]]
+        self.assertIn("https://connectors.api.openai.com/", wake)
+
+    def test_a_cimd_prefix_must_be_an_https_url(self):
+        self.edit("codex_mcp", lambda d: d["connect"]["oauth_match"].update(cimd_prefixes=["http://chatgpt.com/oauth/codex/"]))
+        self.assertTrue(any("cimd_prefixes" in p for p in self.problems("codex_mcp")))
 
     def test_a_quick_start_names_its_owner_steps_sections(self):
         path = self.tmp / "agents" / "claude_code" / "owner-steps.md"
