@@ -73,6 +73,8 @@ from core.contacts import (
     limit_line,
     owner_id_from_jwt,
     strip_private_blocks,
+    task_thread,
+    task_thread_sender,
 )
 from dataclasses import replace
 from core import folders
@@ -1223,9 +1225,28 @@ class Bridge:
         # A contact never sees the owner's private standing blocks, and its
         # level is capped by this machine's limit.
         sender = classify_sender(frame, metadata, self._owner_user_id)
+        if sender.refused:
+            logger.error("Task %s: %s", task_id, sender.refused)
+            await self._send_task_complete(task_id, sender.refused, exit_code=1)
+            self._finish_dispatch(task_id)
+            return
         if not sender.is_owner:
             sender = replace(sender, permission=clamp(sender.permission, self._contact_limit()))
-            metadata = strip_private_blocks(metadata)
+        # A fellow company member writing about a task this agent is on (the router's
+        # metadata.task_thread): the agent's session for the task, as its own task work, not a
+        # session per sender. Only for a sender already allowed every tool (task_thread_sender).
+        thread = task_thread(metadata) if frame is not None else None
+        thread_sender = task_thread_sender(sender, thread) if thread is not None else None
+        if thread_sender is not None:
+            logger.info("Task %s: from %s, for the session of task %s (%s)", task_id,
+                        "the owner" if sender.is_owner else sender.label, thread.identifier, thread.role)
+            sender = thread_sender
+            agent_task_id = thread.agent_task_id
+            metadata = {**metadata, "agent_task_id": agent_task_id}
+        else:
+            thread = None
+            if not sender.is_owner:
+                metadata = strip_private_blocks(metadata)
 
         # Send-as-supervisor (legacy path only): the platform relays a
         # supervisor-suggested message the owner approved. Composed
@@ -1348,6 +1369,11 @@ class Bridge:
                             # notice must not open a session for a task it no longer works on.
                             task_context = bool(agent_task_id and sender.is_owner) and _reaches_task_context(
                                 frame, metadata)
+                            if thread is not None:
+                                # About the task whatever the frame's cause: never a chat of its own.
+                                task_context = True
+                                if kind == "chat":
+                                    kind = "trigger"
                             standing_text, content = self._render_composed_prompt(
                                 metadata, frame, work_text
                             )
@@ -1415,9 +1441,14 @@ class Bridge:
                             inbox_chat=inbox_chat,
                             agent_task_id=agent_task_id if kind == "task_assigned" or task_context else None,
                             task_identifier=(
-                                (frame or {}).get("task_identifier")
+                                ((frame or {}).get("task_identifier") or (thread.identifier if thread else None))
                                 if kind == "task_assigned" or task_context else None
                             ),
+                            # A task-thread wake gets the task's worktree only as its assignee, or for
+                            # the task's own work (a review): a discussion post to a reviewer or a
+                            # creator needs no checkout, though the router frames it with their role.
+                            task_worktree=thread is None or thread.role == "assignee" or (
+                                kind == "task_assigned" and metadata.get("trigger_reason") != "task_discussion"),
                             # The agent's model and effort on Society AI.
                             model=metadata.get("session_model") or "",
                             effort=metadata.get("session_effort") or "",
@@ -3416,6 +3447,7 @@ class Bridge:
         owner_choice: str | None = None,
         history_through: str | None = None,
         versions: dict | None = None,
+        task_worktree: bool = True,
     ) -> None:
         """Dispatch a work item into a persistent session and wait for its
         reply, then complete the A2A task. The event_id we send IS the A2A
@@ -3509,6 +3541,9 @@ class Bridge:
         existing = mgr.get(work_item_key)
         if existing is None or existing.state != "ready":
             report("waking")  # a cold start or a reopen takes several seconds
+        # Mid-turn, a session is never relaunched to move into its task's folder or worktree.
+        busy_lock = self._session_turn_locks.get(existing.session_id) if existing is not None else None
+        idle = busy_lock is None or not busy_lock.locked()
 
         # The message's files download while the session starts. The owner's
         # land in the agent's work folder; a contact's in that contact's own
@@ -3548,6 +3583,8 @@ class Bridge:
                 # Task work gets the task's own git worktree (task_worktree).
                 agent_task_id=agent_task_id or "",
                 task_key=str(task_identifier or ""),
+                worktree=task_worktree,
+                idle=idle,
                 model=model if isinstance(model, str) else "",
                 effort=effort if isinstance(effort, str) else "",
             )

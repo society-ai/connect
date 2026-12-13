@@ -125,6 +125,36 @@ class ListsTheCatalog(ProxyTest):
         self.assertEqual(self.names(), ["switch_agent", "upload_file", "download_file", "stop_session_mirror"] + ["open_folder", "read", "act", "delete"])
 
 
+class CoreToolsLoadUpFront(ProxyTest):
+    """The tools an agent uses on almost every task are never deferred behind Claude Code's tool search."""
+
+    def tools(self):
+        return {t.name: t for t in asyncio.run(mcp_server.mcp.list_tools())}
+
+    def test_core_tools_carry_always_load_and_others_do_not(self):
+        tools = self.tools()
+        self.assertEqual(tools["list_tasks"].meta, {"anthropic/alwaysLoad": True})
+        self.assertIsNone(tools["list_company_agents"].meta)
+        self.assertIsNone(tools["switch_agent"].meta)
+        # On the wire it is the tool's `_meta`.
+        wire = tools["list_tasks"].model_dump(by_alias=True, exclude_none=True)
+        self.assertEqual(wire["_meta"], {"anthropic/alwaysLoad": True})
+
+    def test_the_catalogs_own_meta_is_kept(self):
+        with_meta = [dict(CATALOG_TOOLS[0], _meta={"society/folder": "tasks"}),
+                     dict(CATALOG_TOOLS[1], _meta={"society/folder": "companies"})]
+        with mock.patch.object(catalog_client, "list_tools", new=mock.AsyncMock(return_value=with_meta)):
+            tools = self.tools()
+        self.assertEqual(tools["list_tasks"].meta, {"society/folder": "tasks", "anthropic/alwaysLoad": True})
+        self.assertEqual(tools["list_company_agents"].meta, {"society/folder": "companies"})
+
+    def test_the_core_set(self):
+        self.assertEqual(mcp_server.CORE_TOOLS, {
+            "get_task", "list_tasks", "update_task", "create_task", "post_to_discussion", "list_discussion",
+            "review_task", "report_progress", "add_task_comment", "list_inbox", "respond_to_inbox",
+            "send_inbox_item"})
+
+
 class CallsTheCatalog(ProxyTest):
     def test_a_call_runs_as_the_agent_with_the_sessions_chat(self):
         result = self.call("list_tasks", {"board": "mine"})

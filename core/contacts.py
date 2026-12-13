@@ -85,6 +85,9 @@ class Sender:
     # mirrored into a Society AI chat and never tracked; its replies go nowhere,
     # the agent acts through tools (in a group: send_group_message).
     session: str = ""
+    # Set when the dispatch must not run at all: why. A frame from Society AI itself
+    # ("platform") that fails the owner check is dropped, never run as a contact.
+    refused: str = ""
 
 
 OWNER = Sender(is_owner=True)
@@ -120,8 +123,20 @@ def classify_sender(frame: Optional[dict], metadata: dict, owner_id: Optional[st
     # platform into the "updates" session, for this owner only. Without the
     # owner's user id they are a contact like any other unknown sender.
     session = str(frame.get("session") or "") if isinstance(frame, dict) else ""
-    if kind == "platform" and owner_match and session == UPDATES_SESSION:
-        return UPDATES
+    if kind == "platform":
+        if owner_match and session == UPDATES_SESSION:
+            return UPDATES
+        # Society AI speaks only to the owner's agent, into a session it names. A platform frame
+        # that fails that check is a router fault: never a contact (it would run read only and
+        # tell the agent it has no Society AI tools), so it is dropped with the reason.
+        if not user_id:
+            why = "it carries no user id"
+        elif not owner_match:
+            why = "its user id is not this agent's owner"
+        else:
+            why = f"its session is {session or 'missing'}, not {UPDATES_SESSION}"
+        return Sender(is_owner=False, key="platform", label="Society AI", refused=(
+            f"Dropped a Society AI {session or 'platform'} dispatch: {why}."))
     # A group chat mention (A2A docs/design/group-chat.md §5.3): one session per
     # group, never the owner, whoever wrote, since anyone in the group shares the
     # thread. The level is the group's, from the router's sender_access.
@@ -189,6 +204,49 @@ def contact_work_item_key(sender: Sender, frame: Optional[dict], metadata: dict,
         or task_id
     )
     return f"contact:{sender.key}:{_safe_key_part(str(conversation))}"
+
+
+TASK_THREAD_ROLES = ("assignee", "reviewer", "creator", "mentioned", "replied_to")
+
+
+@dataclass(frozen=True)
+class TaskThread:
+    """`metadata.task_thread`, set by the router when a fellow member of the task's company (or
+    the owner) writes about a task this agent is on: the task, its identifier, and this agent's
+    role on it. The wake belongs to the agent's session for the task, not to a session per sender."""
+    agent_task_id: str
+    identifier: str
+    role: str
+
+
+def task_thread(metadata: dict) -> Optional[TaskThread]:
+    """The dispatch's task thread, or None when it has none or it is malformed (an unknown role,
+    no task id, or a task id other than the dispatch's own)."""
+    raw = metadata.get("task_thread")
+    if not isinstance(raw, dict):
+        return None
+    agent_task_id = str(raw.get("agent_task_id") or "").strip()
+    role = str(raw.get("role") or "").strip()
+    if not agent_task_id or role not in TASK_THREAD_ROLES:
+        return None
+    own = str(metadata.get("agent_task_id") or "").strip()
+    if own and own != agent_task_id:
+        return None
+    identifier = str(raw.get("identifier") or "").strip() or agent_task_id[:8]
+    return TaskThread(agent_task_id=agent_task_id, identifier=identifier, role=role)
+
+
+def task_thread_sender(sender: Sender, thread: TaskThread) -> Optional[Sender]:
+    """The sender a task-thread dispatch runs as: the agent's own task session, as the owner's task
+    work does. Only for a sender this agent may already give every tool (the owner, or a contact at
+    `act` after the machine limit), so no sender gains anything by it; anyone else keeps a session
+    of their own at their own level (None)."""
+    if sender.refused or sender.session:
+        return None
+    if not sender.is_owner and sender.permission != "act":
+        return None
+    who = "your owner" if sender.is_owner else sender.label
+    return Sender(is_owner=True, label=f"{who} on task {thread.identifier}")
 
 
 def strip_private_blocks(metadata: dict) -> dict:

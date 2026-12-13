@@ -29,6 +29,7 @@ import logging
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -182,13 +183,16 @@ class SessionRecord:
                                        # False another is; None never reported. Reported,
                                        # and the task has none on a later dispatch: the
                                        # owner unlinked it, so a new session starts
+    wants_worktree: bool = True        # a task session that works in the task's worktree;
+                                       # False for one a task-thread wake opened for a
+                                       # reviewer or creator, until it becomes the assignee's
 
 # Fields saved to disk; the rest is per-process runtime state.
 _REMEMBERED_FIELDS = (
     "work_item_key", "persona", "session_id", "tmux_name", "title", "last_active",
     "has_run_once", "background", "permission", "contact_label", "cwd", "sender_group",
     "chat_id", "agent_task_id", "task_key", "worktree", "worktree_root", "worktree_repo",
-    "linked",
+    "linked", "wants_worktree",
 )
 
 
@@ -391,15 +395,22 @@ class SessionManager:
         chat_id: str = "",
         agent_task_id: str = "",
         task_key: str = "",
+        worktree: bool = True,
+        idle: bool = True,
         model: str = "",
         effort: str = "",
     ) -> SessionRecord:
         """Return a live session for the work item, launching or resuming as
         needed. Concurrency-safe per work item.
 
-        `agent_task_id` (and its identifier, `task_key`) on a session's first
-        launch makes it a task session: if the agent's work folder is in a git
-        repository, it works in the task's own worktree (task_worktree).
+        `agent_task_id` (and its identifier, `task_key`) makes it a task session,
+        in the task's own folder (tasks/<identifier>): if the agent's work folder
+        is in a git repository and `worktree` is True, it works in the task's own
+        worktree (task_worktree). A session the work item opened before it was
+        the task's (a wake, a notice) moves into the task's folder, and one opened
+        without a worktree (a task-thread wake for a reviewer) gets it when it is
+        sent the task's work; a live one is relaunched with --resume for that,
+        only when `idle` (never mid-turn).
 
         `model` and `effort` are the agent's settings on Society AI; a launch
         (or resume) runs with them unless this machine sets its own. A session
@@ -422,8 +433,17 @@ class SessionManager:
         lock = self._launch_locks.setdefault(work_item_key, asyncio.Lock())
         async with lock:
             rec = self._sessions.get(work_item_key)
+            wants_task = bool(agent_task_id) and permission in (None, "act")
+            # Only the task's own session moves into its folder: a chat that an answer about the
+            # task continues, or a session the task's key is aliased to, stays where it is.
+            may_move = wants_task and work_item_key == agent_task_id
             if rec and rec.state == "ready" and await self._tmux_alive(rec.tmux_name):
-                if rec.permission == permission:
+                if rec.permission == permission and may_move and idle and self._task_move_due(
+                        rec, agent_task_id, worktree):
+                    logger.info("Session %s becomes task %s's session; relaunching it in the task's folder",
+                                rec.session_id[:8], task_key or agent_task_id[:8])
+                    await self._tmux_kill(rec.tmux_name)
+                elif rec.permission == permission:
                     rec.last_active = time.time()
                     rec.fresh_launch = False
                     self.set_chat(work_item_key, chat_id)
@@ -433,9 +453,10 @@ class SessionManager:
                         # A reviewer's copy follows the branch on each new dispatch (a re-review).
                         await self._ensure_worktree(rec, self.policy(persona))
                     return rec
-                logger.info("Permissions for %s changed (%s -> %s); relaunching",
-                            work_item_key[:40], rec.permission, permission)
-                await self._tmux_kill(rec.tmux_name)
+                else:
+                    logger.info("Permissions for %s changed (%s -> %s); relaunching",
+                                work_item_key[:40], rec.permission, permission)
+                    await self._tmux_kill(rec.tmux_name)
 
             pol = self.policy(persona)
             await self._enforce_concurrency(persona)
@@ -458,9 +479,18 @@ class SessionManager:
             rec.contact_label = contact_label
             if not rec.cwd:
                 rec.sender_group = sender_group
-                if agent_task_id and permission in (None, "act"):
-                    rec.agent_task_id = agent_task_id
-                    rec.task_key = task_key or agent_task_id[:8]
+            if wants_task and (not rec.cwd or (may_move and self._task_move_due(rec, agent_task_id, worktree))):
+                # A new task session, or one becoming the task's (it was opened by a wake or a
+                # notice before, or without a worktree): never another task's session.
+                adopting = not rec.agent_task_id
+                rec.agent_task_id = agent_task_id
+                rec.task_key = task_key or rec.task_key or agent_task_id[:8]
+                if not rec.cwd:
+                    rec.wants_worktree = worktree
+                elif worktree:
+                    rec.wants_worktree = True
+                if rec.cwd and adopting:
+                    self._move_to_task_folder(rec)
             if chat_id:
                 rec.chat_id = chat_id
             rec.model, rec.effort = session_model(model), session_effort(effort)
@@ -479,6 +509,52 @@ class SessionManager:
         it exits at once; it starts fresh under the same id instead."""
         from agents.claude_code.runner.transcript_shipper import transcript_path
         return transcript_path(self.session_cwd(rec), rec.session_id).exists()
+
+    def _task_folder(self, rec: SessionRecord) -> pathlib.Path:
+        pol = self.policy(rec.persona)
+        sender = rec.sender_group or pol.owner_label
+        return (folders.session_dir(sender, rec.persona, pol.display_name)
+                / "tasks" / folders.folder_name(rec.task_key, "task"))
+
+    def _in_task_folder(self, rec: SessionRecord) -> bool:
+        return bool(rec.cwd) and bool(rec.task_key) and (
+            os.path.realpath(rec.cwd) == os.path.realpath(str(self._task_folder(rec))))
+
+    def _task_move_due(self, rec: SessionRecord, agent_task_id: str, worktree: bool) -> bool:
+        """Whether a session the work item already has must move to become this task's: it was
+        opened before it was the task's (no task: a wake, a notice), or for the task without a
+        worktree it now needs. Never for another task's session."""
+        if not rec.cwd:
+            return False
+        if not rec.agent_task_id:
+            return True
+        return (rec.agent_task_id == agent_task_id and worktree and not rec.wants_worktree
+                and self._in_task_folder(rec))
+
+    def _move_to_task_folder(self, rec: SessionRecord) -> None:
+        """Move a session into its task's folder (it has its task now): its transcript is copied
+        there, since Claude Code finds a session's history by its folder, so --resume keeps it."""
+        from agents.claude_code.runner.transcript_shipper import transcript_path
+        old = rec.cwd
+        rec.cwd = ""
+        new = self.session_cwd(rec)
+        if os.path.realpath(old) == os.path.realpath(new):
+            rec.cwd = old
+            return
+        src, dst = transcript_path(old, rec.session_id), transcript_path(new, rec.session_id)
+        try:
+            if src.exists() and not dst.exists():
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dst)
+                extra = src.with_suffix("")  # its subagents' transcripts, when it has any
+                if extra.is_dir() and not dst.with_suffix("").exists():
+                    shutil.copytree(extra, dst.with_suffix(""))
+        except OSError as e:
+            logger.warning("Session %s keeps its folder %s: its transcript could not be moved (%s)",
+                           rec.session_id[:8], old, e)
+            rec.cwd = old
+            return
+        logger.info("Session %s moved into its task's folder %s", rec.session_id[:8], new)
 
     async def reopen(self, work_item_key: str) -> SessionRecord:
         """Bring a closed session back with its history, visible in the
@@ -576,25 +652,35 @@ class SessionManager:
         # packaged plugin + --channels replaces this post-GA.
         cmd += ["--dangerously-load-development-channels", f"server:{CHANNEL_SERVER_NAME}"]
 
-        # Launch detached in tmux. Per-agent env is injected as inline
-        # assignments on the exec so the spawned claude (and its society-ai
-        # MCP) act as THIS agent, not whichever persona the user-scope MCP
-        # config falls back to. Contact sessions below act drop that env.
+        # Launch detached in tmux. The per-agent env makes the spawned claude
+        # (and its society-ai MCP) act as THIS agent, not whichever persona the
+        # user-scope MCP config falls back to; contact sessions drop it
+        # (env_unset). It holds the agent's token, so it never goes on a command
+        # line (tmux's and the shell's argv show in `ps`): the shell reads it
+        # from a file only this user can read and deletes it before claude runs.
         env_prefix = "".join(f"-u {k} " for k in env_unset)
-        env_prefix += "".join(f"{k}={_shq(str(v))} " for k, v in env_set.items() if v)
         os.makedirs(cwd, exist_ok=True)
-        shell_cmd = (
+        await self._tmux_kill(rec.tmux_name)  # idempotent
+        env_file = self._write_launch_env(rec, {k: str(v) for k, v in env_set.items() if v})
+        # Through /bin/sh whatever the user's shell is (tmux runs the command with theirs).
+        script = (
+            f"set -a; . {_shq(str(env_file))}; set +a; rm -f {_shq(str(env_file))}; "
             f"cd {_shq(cwd)} && exec env {env_prefix}"
             + " ".join(_shq(c) for c in cmd)
         )
-        await self._tmux_kill(rec.tmux_name)  # idempotent
-        proc = await asyncio.create_subprocess_exec(
-            "tmux", "new-session", "-d", "-s", rec.tmux_name,
-            "-x", "200", "-y", "50", shell_cmd,
-            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
-        )
-        _, err = await proc.communicate()
+        shell_cmd = f"exec /bin/sh -c {_shq(script)}"
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "tmux", "new-session", "-d", "-s", rec.tmux_name,
+                "-x", "200", "-y", "50", shell_cmd,
+                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
+            )
+            _, err = await proc.communicate()
+        except BaseException:
+            env_file.unlink(missing_ok=True)
+            raise
         if proc.returncode != 0:
+            env_file.unlink(missing_ok=True)
             rec.state = "failed"
             logger.error("tmux launch failed for %s: %s", rec.tmux_name,
                          (err or b"").decode("utf-8", "replace")[:300])
@@ -602,6 +688,8 @@ class SessionManager:
 
         rec.has_run_once = True
         ready = await self._clear_startup_prompts(rec.tmux_name)
+        # The shell deletes it as it starts; one that never got that far must not leave it behind.
+        env_file.unlink(missing_ok=True)
         rec.state = "ready" if ready else "failed"
         rec.failure = ""
         if not ready:
@@ -616,6 +704,20 @@ class SessionManager:
         rec.last_active = time.time()
         logger.info("Session %s for %s (%s) state=%s resume=%s",
                     rec.session_id[:8], rec.work_item_key, rec.persona, rec.state, resume)
+
+    def _write_launch_env(self, rec: SessionRecord, env: dict) -> pathlib.Path:
+        """A session's launch environment as a shell file the launch sources, readable only by
+        this user (0600, in a 0700 folder of the bridge's state), named for the session."""
+        folder = self._registry_path.parent / "launch-env"
+        folder.mkdir(parents=True, exist_ok=True)
+        os.chmod(folder, 0o700)
+        path = folder / f"{folders.folder_name(rec.tmux_name, 'session')}.env"
+        path.unlink(missing_ok=True)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.writelines(f"{k}={_shq(v)}\n" for k, v in env.items()
+                         if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", k))
+        return path
 
     async def _explain_failed_launch(self, rec: SessionRecord, pol: PersonaPolicy) -> str:
         """Say why a launch never reached the ready prompt. The pane is gone
@@ -671,9 +773,11 @@ class SessionManager:
     async def _ensure_worktree(self, rec: SessionRecord, pol: PersonaPolicy) -> None:
         """A task session works in the task's own worktree (made again if a
         finished task's was removed and the task came back). Only sessions
-        that started as task sessions: one that began in the shared folder
-        keeps it, its history assumes it."""
-        if not rec.agent_task_id or (rec.cwd and not rec.worktree_repo):
+        that started as task sessions, or moved into their task's folder: one
+        that began in the shared folder keeps it, its history assumes it."""
+        if not rec.agent_task_id or not rec.wants_worktree:
+            return
+        if rec.cwd and not rec.worktree_repo and not self._in_task_folder(rec):
             return
         from agents.claude_code.runner import task_worktree
         wt = await asyncio.to_thread(task_worktree.ensure, pol.work_dir, rec.persona, rec.task_key)
@@ -723,8 +827,8 @@ class SessionManager:
         pol = self.policy(rec.persona)
         sender = rec.sender_group or pol.owner_label
         path = folders.session_dir(sender, rec.persona, pol.display_name)
-        if rec.worktree:
-            # Its own folder, so its guide names its worktree without misleading the
+        if rec.agent_task_id:
+            # The task's own folder, so its guide names its worktree without misleading the
             # agent's other sessions; still under the group repo, so same sidebar group.
             path = path / "tasks" / folders.folder_name(rec.task_key, "task")
             path.mkdir(parents=True, exist_ok=True)

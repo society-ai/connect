@@ -185,6 +185,24 @@ REACH_TOOLS = [
 ]
 REACH_NAMES = {t.name for t in REACH_TOOLS}
 
+# The tools an agent uses on almost every task: Claude Code loads them with the session instead of
+# deferring them behind its tool search, so the agent does not spend a call finding each one
+# (code.claude.com/docs/en/mcp: a tool's `_meta` "anthropic/alwaysLoad": true). The rest stay
+# deferred, found when needed.
+CORE_TOOLS = frozenset({
+    "get_task", "list_tasks", "update_task", "create_task", "post_to_discussion", "list_discussion",
+    "review_task", "report_progress", "add_task_comment", "list_inbox", "respond_to_inbox", "send_inbox_item",
+})
+ALWAYS_LOAD = "anthropic/alwaysLoad"
+
+
+def _tool_meta(name: str, meta: Any) -> Optional[dict]:
+    """The tool's `_meta`: what the catalog sent, plus alwaysLoad for a core tool."""
+    meta = dict(meta) if isinstance(meta, dict) else {}
+    if name in CORE_TOOLS:
+        meta[ALWAYS_LOAD] = True
+    return meta or None
+
 
 def _error_result(text: str) -> types.CallToolResult:
     return types.CallToolResult(content=[types.TextContent(type="text", text=f"{_label()}\n{text}")], isError=True)
@@ -215,7 +233,10 @@ class SocietyMCP(FastMCP):
 
     async def list_tools(self):
         permissions = await _agent_permissions()
-        local = [t for t in await super().list_tools() if _allowed(t.name, permissions)] + REACH_TOOLS
+        local = [
+            t.model_copy(update={"meta": _tool_meta(t.name, t.meta)}) if t.name in CORE_TOOLS else t
+            for t in await super().list_tools() if _allowed(t.name, permissions)
+        ] + REACH_TOOLS
         names = {t.name for t in local}
         if not _ident().bound:
             return local  # a call to a reach tool says how to bind
@@ -227,6 +248,7 @@ class SocietyMCP(FastMCP):
             types.Tool(
                 name=t["name"], description=t.get("description"), inputSchema=t.get("inputSchema") or {"type": "object"},
                 annotations=types.ToolAnnotations(**t["annotations"]) if t.get("annotations") else None,
+                _meta=_tool_meta(t["name"], t.get("_meta")),
             )
             for t in remote if t.get("name") and t["name"] not in names
         ]

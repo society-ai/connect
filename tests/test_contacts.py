@@ -98,14 +98,16 @@ class ClassifySender(unittest.TestCase):
         self.assertTrue(s.is_owner)
         self.assertEqual(s.session, "updates")
 
-    def test_platform_updates_for_someone_else_are_a_contact(self):
+    def test_platform_updates_for_someone_else_are_refused_never_a_contact(self):
         frame = {"from": {"kind": "platform", "name": "society-updates"}, "session": "updates"}
         s = classify_sender(frame, {"user_id": OTHER_ID}, OWNER_ID)
         self.assertFalse(s.is_owner)
         self.assertEqual(s.session, "")
+        self.assertTrue(s.refused)  # the bridge drops it with this reason
         # A platform frame without the updates session is not one either.
         s = classify_sender({"from": {"kind": "platform"}}, {"user_id": OWNER_ID}, OWNER_ID)
         self.assertFalse(s.is_owner)
+        self.assertTrue(s.refused)
 
     def test_a_group_mention_lands_in_that_groups_session_never_as_the_owner(self):
         # A2A docs/design/group-chat.md §5.3: the router's wake for a group mention.
@@ -260,7 +262,10 @@ class LaunchFlags(TempHome):
         self.assertIn("- `/work/main`", (pathlib.Path(cwd) / "CLAUDE.md").read_text())
         self.assertEqual(self.add_dirs(cmd), ["/work/main", "/work/extra"])
         self.assertEqual(env["CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD"], "1")
+        # The session's env, which _launch writes to a 0600 file, never the command line
+        # (tests/test_task_threads.py LaunchEnv).
         self.assertEqual(env["SOCIETY_AI_AUTH_TOKEN"], "sai_x")
+        self.assertNotIn("sai_x", " ".join(cmd))
         self.assertEqual(unset, ())
 
     def test_chat(self):
