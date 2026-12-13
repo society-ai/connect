@@ -255,6 +255,49 @@ async def git_state(cwd: str) -> Optional[dict]:
     return {"captured_at": _now(), "repos": [repo]}
 
 
+# How a session came from another under a new id, as Claude Code records it
+# (the transcript's `derived-from` record). These copy the conversation: an
+# edited or rewound message (fork), a resume or compact into a new id. A
+# session another one launched, or a /clear, is a new conversation.
+_CONTINUED_VIA = frozenset({"fork", "resume", "compact"})
+_DERIVED_SCAN_LINES = 64   # Claude Code writes it among a new session's first records
+
+
+def forked_from(path: Optional[pathlib.Path]) -> Optional[str]:
+    """The session this one continues under a new id, if Claude Code made it
+    as a copy of another: the last step of its first `derived-from` record,
+    which lists the session's lineage oldest first. None otherwise."""
+    if path is None:
+        return None
+    try:
+        with path.open("rb") as f:
+            for i, raw in enumerate(f):
+                if i >= _DERIVED_SCAN_LINES:
+                    return None
+                if b'"derived-from"' not in raw:
+                    continue
+                try:
+                    record = json.loads(raw)
+                except ValueError:
+                    return None
+                if record.get("type") != "derived-from":
+                    continue
+                steps = record.get("sessions") or []
+                last = steps[-1] if steps and isinstance(steps[-1], dict) else {}
+                parent = str(last.get("id") or "")
+                if (
+                    last.get("type") == "claude_code_session"
+                    and last.get("via") in _CONTINUED_VIA
+                    and parent
+                    and parent != record.get("sessionId")
+                ):
+                    return parent[:128]
+                return None
+    except OSError:
+        return None
+    return None
+
+
 def running_session(session_id: str) -> Optional[dict]:
     """Claude Code's own registry entry for a running session, if any."""
     try:
@@ -693,10 +736,17 @@ class SessionTrackerRunner:
             body["title"] = title
         elif first_prompt:
             body["title"] = first_prompt.splitlines()[0][:60]
+        parent = forked_from(self._transcript(sid, job)) if origin == "direct" else None
+        if parent:
+            body["forked_from"] = parent
         body = {k: v for k, v in body.items() if v is not None}
         # For the owner's skip folders written as ~/...; not stored.
         body["home"] = os.path.expanduser("~")
         status, data = await self._call(agent, "POST", "/api/v1/session-trackers/register", body)
+        if status == 400 and parent:
+            # A server from before forked_from: register it as a session of its own.
+            body.pop("forked_from")
+            status, data = await self._call(agent, "POST", "/api/v1/session-trackers/register", body)
         st["checked_at"] = time.time()
         if status not in (200, 201):
             if status == 403:
@@ -726,7 +776,27 @@ class SessionTrackerRunner:
         st["origin"] = tracker.get("origin")
         st["mirrored"] = tracker.get("origin") == "direct"
         st["cwd"] = job.get("cwd") or tracker.get("cwd")
+        if parent:
+            self._continue_parent(sid, parent, st)
         return True
+
+    def _continue_parent(self, sid: str, parent: str, st: dict) -> None:
+        """The platform gave a copied session its parent's chat (an edited or
+        rewound message in Claude Code makes a new session id): the copy is
+        that chat's session from now on. Replies from the chat page go to it
+        (direct_reply finds the session by chat id), its recording skips the
+        history it copied (already in the chat), and the parent is not
+        tracked or recorded again."""
+        prev = self._state["sessions"].get(parent) or {}
+        if not st.get("chat_id") or prev.get("chat_id") != st.get("chat_id"):
+            return  # a chat of its own: nothing is continued, the whole copy ships
+        st["forked_from"] = parent
+        for key in ("chat_id", "chat_url", "tracker_id"):
+            prev.pop(key, None)
+        prev["mirrored"] = False
+        prev["reason"] = "forked"
+        prev["forked_to"] = sid
+        logger.info("Session %s continues %s and its chat", sid[:8], parent[:8])
 
     async def _follow_binding(self, sid: str, job: dict, st: dict) -> None:
         """A session started in Claude Code belongs to the agent it is bound to
@@ -768,6 +838,8 @@ class SessionTrackerRunner:
             return
         st = sessions.setdefault(sid, {"cursor": 0, "tasks": {}})
         st["seen"] = time.time()
+        if st.get("reason") == "forked":
+            return  # a copy of it continues its chat (_continue_parent)
         if "tracker_id" not in st or "agent" not in st:
             st["agent"] = self._origin(sid)[1]
         elif st.get("origin") == "direct":

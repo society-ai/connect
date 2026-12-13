@@ -103,6 +103,31 @@ def transcript_path(cwd: str, session_id: str) -> pathlib.Path:
     return _PROJECTS_DIR / munged / f"{session_id}.jsonl"
 
 
+def record_ids(path: pathlib.Path) -> set[str]:
+    """The ids of a transcript's records (each record's own `uuid`)."""
+    ids: set[str] = set()
+    try:
+        with path.open("rb") as f:
+            for raw in f:
+                uid = _record_id(raw)
+                if uid:
+                    ids.add(uid)
+    except OSError:
+        pass
+    return ids
+
+
+def _record_id(raw: bytes) -> Optional[str]:
+    if b'"uuid"' not in raw:
+        return None
+    try:
+        record = json.loads(raw)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return None
+    uid = record.get("uuid") if isinstance(record, dict) else None
+    return uid if isinstance(uid, str) and uid else None
+
+
 def _trim(value: Any, depth: int = 0) -> Any:
     """Recursively cap strings and collections, preserving record shape."""
     if depth > 12:
@@ -331,6 +356,11 @@ class TranscriptShipper:
         # Skill tool call id -> skill name, from the call's result, so the skill's
         # instructions (the next line) ship as a named `skill` entry.
         self._skill_names: dict[str, str] = {}
+        # session_id -> the record ids of the session it was copied from
+        # (register's copied_from), read once; and the sessions whose last read
+        # got past the copied records (the copy is forgotten once that read ships).
+        self._copied_ids: dict[str, set[str]] = {}
+        self._past_copy: set[str] = set()
 
     # -- registry --------------------------------------------------------------
 
@@ -344,13 +374,22 @@ class TranscriptShipper:
         work_item_id: Optional[str] = None,
         contact: Optional[dict] = None,
         chat_id: str = "",
+        copied_from: Optional[str] = None,
     ) -> None:
         """Mark a session as bridge-owned and shippable. Idempotent; metadata
         refreshes on every call (a resume can update the title).
 
         `chat_id` is the app Chat the bridge knows the session works in, sent
-        with each batch until the platform reports the session's own chat."""
+        with each batch until the platform reports the session's own chat.
+
+        `copied_from` names the session this one is a copy of (an edited or
+        rewound message in Claude Code starts a new session with the
+        conversation so far) when it continues that session's chat: the
+        records it copied are already there, so they never ship again."""
+        new = session_id not in self._state
         rec = self._state.setdefault(session_id, {"pos": 0, "seq": 0})
+        if new and copied_from:
+            rec["copied_from"] = copied_from
         rec["cwd"] = cwd
         if chat_id:
             rec["dispatch_chat_id"] = chat_id
@@ -402,6 +441,8 @@ class TranscriptShipper:
         if self._state.pop(session_id, None) is not None:
             self._save_state()
         self._app_turns.pop(session_id, None)
+        self._copied_ids.pop(session_id, None)
+        self._past_copy.discard(session_id)
 
     # -- shipping ---------------------------------------------------------------
 
@@ -456,6 +497,11 @@ class TranscriptShipper:
             meta["seq"] = new_seq
             for k in ("pending_status", "fail_count", "retry_at"):
                 meta.pop(k, None)
+            if session_id in self._past_copy:
+                # Every copied record is behind the cursor now.
+                meta.pop("copied_from", None)
+                self._copied_ids.pop(session_id, None)
+                self._past_copy.discard(session_id)
             self._save_state()
             return True
 
@@ -550,9 +596,19 @@ class TranscriptShipper:
 
         entries: list[dict] = []
         expected = self._app_turns.get(session_id) or []
+        copied = self._copied(session_id, meta)
+        self._past_copy.discard(session_id)
         for raw in complete.split(b"\n"):
             if not raw.strip():
                 continue
+            if copied is not None:
+                uid = _record_id(raw)
+                if uid in copied:
+                    continue  # copied from the session whose chat this one continues
+                if uid:
+                    # Claude Code writes the copy first: from its first own record on, nothing is copied.
+                    self._past_copy.add(session_id)
+                    copied = None
             for partial in self._line_entries(raw):
                 if expected and partial["entry_type"] == "user":
                     text = str((partial.get("content") or {}).get("text") or "").strip()
@@ -563,6 +619,20 @@ class TranscriptShipper:
                 entries.append(partial)
                 seq += 1
         return entries, pos + len(complete), seq
+
+    def _copied(self, session_id: str, meta: dict) -> Optional[set[str]]:
+        """The record ids to skip for a session copied from another, or None."""
+        parent = meta.get("copied_from")
+        if not parent:
+            return None
+        ids = self._copied_ids.get(session_id)
+        if ids is None:
+            ids = record_ids(transcript_path(meta.get("cwd", ""), str(parent)))
+            if not ids:
+                logger.warning("Session %s: the transcript it was copied from is gone; its copy ships whole",
+                               session_id[:8])
+            self._copied_ids[session_id] = ids
+        return ids
 
     def _line_entries(self, raw: bytes) -> list[dict]:
         """Project one transcript line into shippable entries.

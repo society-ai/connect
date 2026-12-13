@@ -391,6 +391,9 @@ Code** are included, with folders to skip.
   Society AI · Open this session`. A session in a skipped folder says `🔒 Not mirrored` and stays
   here. To stop one session, ask the agent ("don't mirror this session", its `stop_session_mirror`
   tool) or press **Stop mirroring** on its chat page; its later turns stay on this computer.
+- **Editing or rewinding a message** in Claude Code starts a new session under the hood, with the
+  conversation so far. It keeps the same chat page: your replies there reach the session you are
+  in, and the conversation is not saved twice. The message you replaced stays in the chat.
 - **Facts from this computer:** one bridge per computer (whichever holds
   `~/.cache/society-ai/tracker/runner.lock`) sends each session's checklist, git state and whether
   it is running after each turn. No model runs for this.

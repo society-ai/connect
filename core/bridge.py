@@ -2661,15 +2661,22 @@ class Bridge:
             data = json.loads((trk.BASE_DIR / "state.json").read_text())
         except (OSError, ValueError):
             return
-        st = (data.get("sessions") or {}).get(session_id) or {}
+        sessions = data.get("sessions") or {}
+        st = sessions.get(session_id) or {}
+        parent = str(st.get("forked_from") or "")
+        if parent and self._shipper.is_registered(parent) and self._shipper.work_item_kind(parent) == "direct":
+            # This session is a copy that continues the parent's chat (an edited message in
+            # Claude Code): the parent is not recorded again.
+            self._shipper.forget(parent)
+            logger.info("Session %s continues %s: %s no longer recorded", session_id[:8], parent[:8], parent[:8])
         if self._shipper.is_registered(session_id):
             owner = st.get("agent")
-            if (
-                st.get("mirrored") and owner and owner != self.ctx.name
-                and self._shipper.work_item_kind(session_id) == "direct"
+            if self._shipper.work_item_kind(session_id) == "direct" and (
+                (st.get("mirrored") and owner and owner != self.ctx.name) or st.get("forked_to")
             ):
                 self._shipper.forget(session_id)
-                logger.info("Session %s moved to %s: no longer recorded by this bridge", session_id[:8], owner)
+                logger.info("Session %s moved to %s: no longer recorded by this bridge",
+                            session_id[:8], st.get("forked_to") or owner)
             return
         if not st.get("mirrored") or st.get("agent") != self.ctx.name:
             return
@@ -2678,6 +2685,7 @@ class Bridge:
             cwd=str(params.get("cwd") or st.get("cwd") or ""),
             work_item_kind="direct",
             chat_id=str(st.get("chat_id") or ""),
+            copied_from=parent or None,
         )
         logger.info("Mirroring session %s started in Claude Code", session_id[:8])
 
