@@ -68,7 +68,7 @@ class TurnReply(unittest.TestCase):
             async def run():
                 fut = asyncio.get_event_loop().create_future()
                 b._pending_session_tasks = {EVENT: fut}   # session-mode state
-                b._session_awaiting = {self.sid: {"task_id": EVENT, "cwd": self.cwd}}
+                b._session_awaiting = {self.sid: {"event_id": EVENT, "cwd": self.cwd}}
 
                 async def flush_late():
                     await asyncio.sleep(0.8)  # the CLI writes the final block after the hook
@@ -90,7 +90,7 @@ class TurnReply(unittest.TestCase):
             async def run():
                 fut = asyncio.get_event_loop().create_future()
                 b._pending_session_tasks = {EVENT: fut}   # session-mode state
-                b._session_awaiting = {self.sid: {"task_id": EVENT, "cwd": self.cwd}}
+                b._session_awaiting = {self.sid: {"event_id": EVENT, "cwd": self.cwd}}
                 await b._close_turn_from_transcript(self.sid)
                 return fut.result()
 

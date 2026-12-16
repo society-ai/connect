@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import json
 import logging
 import os
@@ -719,6 +720,22 @@ class AgentContext:
         }
 
 
+
+# The message this dispatch carries (Society AI, 2026-12-16). Every message in a chat comes as the
+# same A2A task (the chat's), so a second message can arrive while the first is still being
+# answered. Routers that tell them apart send a dispatch_id with each; the bridge keeps each
+# message's own record by it (the dispatch journal, the turn it waits for) and echoes it on the
+# replies, so each answer reaches its own message. Set once per dispatch at the top of
+# handle_task_execute: everything that dispatch runs, and the tasks it starts, sees it. The task
+# id still names the conversation (its lock, its session, its chat history).
+_DISPATCH: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("dispatch_id", default=None)
+
+
+def dispatch_key(params: dict) -> str:
+    """The key of one message sent to this agent: its dispatch_id, else (an older router) its task id."""
+    return str(params.get("dispatch_id") or params["id"])
+
+
 class Bridge:
     # How often, while waiting on a turn, to check whether Claude Code wrote
     # an error into the transcript instead of an answer. Small enough that a
@@ -1130,7 +1147,7 @@ class Bridge:
             self._inflight_dispatches += 1
             params.setdefault("id", msg_id or str(uuid.uuid4()))
             if self._journal is not None:
-                self._journal.accept(str(params["id"]), msg_id, params)
+                self._journal.accept(dispatch_key(params), msg_id, params)
             asyncio.create_task(self.handle_task_execute(msg_id, params))
 
         elif method == "agent.update":
@@ -1181,6 +1198,7 @@ class Bridge:
            Fetch full context, spawn Claude Code with MCP tools.
         """
         task_id = params.get("id", msg_id or str(uuid.uuid4()))
+        _DISPATCH.set(params.get("dispatch_id"))  # this task's own context: see _DISPATCH
         metadata = params.get("metadata", {}) or {}
         company_id = metadata.get("company_id") or self.ctx.company_id
         agent_task_id = metadata.get("agent_task_id")
@@ -1304,9 +1322,9 @@ class Bridge:
         interrupted = False
         async with self._semaphore:
             async with task_lock:
-                self._active_tasks.add(task_id)
+                self._active_tasks.add(self._dispatch_ref(task_id))
                 if self._journal is not None:
-                    self._journal.started(task_id)
+                    self._journal.started(self._dispatch_ref(task_id))
                 try:
                     if self._runner is not None and not sender.is_owner and not self._runner.capabilities.enforces_limits:
                         # This type's runner cannot hold a contact to its level (the agent's own tools
@@ -1507,16 +1525,21 @@ class Bridge:
                 finally:
                     self._finish_dispatch(task_id, interrupted=interrupted)
 
+    @staticmethod
+    def _dispatch_ref(task_id: str) -> str:
+        """The current dispatch's own key (its dispatch_id), or ``task_id`` from an older router."""
+        return _DISPATCH.get() or task_id
+
     def _finish_dispatch(self, task_id: str, *, interrupted: bool = False) -> None:
         """A dispatch is answered (or the bridge is stopping, ``interrupted``: the journal keeps it)."""
         if self._journal is not None and not interrupted:
-            self._journal.done(task_id)
+            self._journal.done(self._dispatch_ref(task_id))
         held = self._held_tasks.pop(task_id, None)
         if held and not interrupted and held not in self._holding.values():
             # It waited for the owner's session and is over (answered, failed or dropped): the
             # task page stops saying a dispatch waits. A delivery into it cleared it already.
             asyncio.ensure_future(self._report_task_session(held[0], held[1], waiting=False))
-        self._active_tasks.discard(task_id)
+        self._active_tasks.discard(self._dispatch_ref(task_id))
         self._inflight_dispatches = max(0, self._inflight_dispatches - 1)
         # A user-approved update that arrived mid-work runs once
         # the last in-flight dispatch drains.
@@ -1581,7 +1604,7 @@ class Bridge:
             return None
         loop = asyncio.get_event_loop()
         pair = (agent_task_id, ws.session_id)
-        entry = self._journal.get(task_id) if self._journal is not None else None
+        entry = self._journal.get(self._dispatch_ref(task_id)) if self._journal is not None else None
         held = dict((entry or {}).get("held") or {})
         since = float(held.get("since") or time.time())
         item = str(held.get("inbox_item_id") or "") or self._hold_items.get(pair, "")
@@ -1593,7 +1616,8 @@ class Bridge:
 
         def save() -> None:
             if self._journal is not None:
-                self._journal.hold(task_id, since=since, inbox_item_id=item or None, answered=answered,
+                self._journal.hold(self._dispatch_ref(task_id), since=since, inbox_item_id=item or None,
+                                   answered=answered,
                                    agent_task_id=agent_task_id, session_id=ws.session_id)
 
         def listen() -> None:
@@ -2506,7 +2530,7 @@ class Bridge:
         await self.send_rpc(
             "task.status",
             {
-                "task_id": task_id,
+                **self._reply_ref(task_id),
                 "status": {
                     "state": "working",
                     "message": {
@@ -2518,6 +2542,12 @@ class Bridge:
             },
             msg_id=self._next_id(),
         )
+
+    @staticmethod
+    def _reply_ref(task_id: str) -> dict:
+        """Which message a reply answers: the task, and the dispatch when the router sent one."""
+        dispatch_id = _DISPATCH.get()
+        return {"task_id": task_id, **({"dispatch_id": dispatch_id} if dispatch_id else {})}
 
     async def _send_task_complete(self, task_id: str, result_text: str, exit_code: int = 0,
                                   files: list[dict] | None = None, usage: dict | None = None):
@@ -2544,7 +2574,7 @@ class Bridge:
         await self.send_rpc(
             "task.complete",
             {
-                "task_id": task_id,
+                **self._reply_ref(task_id),
                 "status": {
                     "state": "completed" if exit_code == 0 else "failed",
                     "message": {
@@ -3158,7 +3188,7 @@ class Bridge:
         pending = self._session_awaiting.get(session_id)
         if not pending:
             return False
-        task_id = pending["task_id"]
+        task_id = pending["event_id"]
         fut = self._pending_session_tasks.get(task_id)
         if not isinstance(fut, asyncio.Future) or fut.done():
             return False
@@ -3729,6 +3759,9 @@ class Bridge:
         # turn's watch and leave that dispatch waiting with nothing listening. A
         # dispatch now waits for the session's turn to end (the lock is FIFO), then
         # delivers and gets its own reply.
+        # The turn's id (the event_id the session sees): this dispatch's own, so two messages of
+        # one chat never take each other's turn or reply.
+        turn = self._dispatch_ref(task_id)
         turn_lock = self._session_turn_locks.setdefault(rec.session_id, asyncio.Lock())
         if turn_lock.locked():
             logger.info("Task %s: session %s is mid-turn; waiting for its turn to end",
@@ -3737,17 +3770,17 @@ class Bridge:
         try:
             loop = asyncio.get_event_loop()
             fut: asyncio.Future = loop.create_future()
-            self._pending_session_tasks[event_id := task_id] = fut
+            self._pending_session_tasks[turn] = fut
             # The session's Stop hook resolves this by reading the transcript;
             # registered before delivery so a fast turn cannot end before we are
             # listening for it.
             work_dir = mgr.session_cwd(rec)
-            self._session_awaiting[rec.session_id] = {"task_id": task_id, "cwd": work_dir}
+            self._session_awaiting[rec.session_id] = {"event_id": turn, "cwd": work_dir}
             # Two distinct failures, two distinct timeouts. Delivery either
             # lands in seconds or it never will, and reporting it as "the
             # agent did not reply" points the reader at the model when the
             # message never reached it.
-            entry = self._journal.get(task_id) if self._journal is not None else None
+            entry = self._journal.get(turn) if self._journal is not None else None
             # Resumed after a bridge restart, with its turn already started in this
             # session (kept running through the restart): wait for that turn.
             resumed = bool(entry and entry.get("step") == "delivered"
@@ -3762,10 +3795,10 @@ class Bridge:
                     rec.session_id,
                     work_dir,
                     content,
-                    {"event_id": task_id, "kind": kind},
+                    {"event_id": turn, "kind": kind},
                 )
                 if delivered and self._journal is not None:
-                    self._journal.delivered(task_id, rec.session_id, work_dir, channel_key)
+                    self._journal.delivered(turn, rec.session_id, work_dir, channel_key)
                 if delivered and task_plan is not None:
                     asyncio.ensure_future(self._link_after_delivery(
                         rec, str(agent_task_id),
@@ -3789,15 +3822,15 @@ class Bridge:
             if resumed:
                 # The turn may have ended while the bridge was down, when its Stop
                 # hook had nobody to tell.
-                so_far, final = self._turn_reply(work_dir, rec.session_id, task_id)
+                so_far, final = self._turn_reply(work_dir, rec.session_id, turn)
                 if so_far is not None and final and not fut.done():
                     fut.set_result(so_far)
             # The wait ends within TURN_CHECK_S of the session stopping, so its beats stop with it.
             async with self._working_heartbeat(delivery_chat_id):
-                text, reported, outcome = await self._await_turn(fut, rec, work_dir, task_id)
+                text, reported, outcome = await self._await_turn(fut, rec, work_dir, turn)
 
             # What the turn used, whatever it ended with (the tokens were spent either way).
-            usage = self._turn_usage(work_dir, rec.session_id, task_id, agent_task_id, rec.chat_id)
+            usage = self._turn_usage(work_dir, rec.session_id, turn, agent_task_id, rec.chat_id)
             if reported and text is None:
                 logger.error(
                     "Task %s: Claude Code reported an error instead of replying: %s",
@@ -3811,7 +3844,7 @@ class Bridge:
             if text is None:
                 # The turn never ended: its session stopped, or it is still working after
                 # TURN_MAX_S. Say which, with whatever the session has written so far.
-                so_far, _ = self._turn_reply(work_dir, rec.session_id, task_id)
+                so_far, _ = self._turn_reply(work_dir, rec.session_id, turn)
                 if outcome == "ended":
                     note = "The agent's session stopped before it replied."
                 else:
@@ -3831,17 +3864,17 @@ class Bridge:
                         else "Handled in the group's session.")
             # Files the agent published while answering its owner go back with the reply. Not for a
             # contact: a file uploaded for the owner during that turn must never reach someone else.
-            files = (self._turn_files(work_dir, rec.session_id, task_id)
+            files = (self._turn_files(work_dir, rec.session_id, turn)
                      if sender is None or (sender.is_owner and not sender.session) else [])
             await self._send_task_complete(task_id, text or "(no reply)", exit_code=0, files=files,
                                            usage=usage)
         finally:
             turn_lock.release()  # nothing below awaits: the next dispatch runs after this block
-            self._pending_session_tasks.pop(task_id, None)
+            self._pending_session_tasks.pop(turn, None)
             # Only clear the turn watch if it is still ours: a follow-up
             # dispatch into the same session registers its own, and popping
             # blindly would strand it with nothing listening for its turn.
-            if self._session_awaiting.get(rec.session_id, {}).get("task_id") == task_id:
+            if self._session_awaiting.get(rec.session_id, {}).get("event_id") == turn:
                 self._session_awaiting.pop(rec.session_id, None)
             # Ship the turn's transcript delta in the background — never
             # blocks task completion, and failures only log.
@@ -3907,35 +3940,40 @@ class Bridge:
         gone: its reply if the turn ended, else say it stopped. Started with
         another agent type, whose turn died with the bridge: say so; running it
         again could do half-done work twice."""
-        for task_id, entry in self._journal.entries():
-            if task_id in self._active_tasks:
+        for dispatch, entry in self._journal.entries():
+            if dispatch in self._active_tasks:
                 continue
             step = entry.get("step")
             params = entry["params"]
-            if step == "delivered":
-                key, sid = entry.get("work_item_key") or "", entry.get("session_id") or ""
-                rec = self._session_mgr.get(key) if self._session_mgr is not None else None
-                if rec is None or rec.state != "ready" or rec.session_id != sid:
-                    text, final = self._turn_reply(entry.get("cwd") or "", sid, task_id)
-                    if text is not None and final:
-                        logger.info("Task %s: its turn ended while the bridge was down", task_id)
-                        await self._send_task_complete(task_id, text or "(no reply)", exit_code=0)
-                    else:
-                        note = "The agent's session stopped before it replied (its bridge restarted)."
-                        await self._send_task_complete(
-                            task_id, f"{text}\n\n({note} Above is what it wrote until then.)"
-                            if text else note, exit_code=1)
-                    self._journal.done(task_id)
+            task_id = str(params.get("id") or dispatch)
+            token = _DISPATCH.set(params.get("dispatch_id"))  # its replies answer its own message
+            try:
+                if step == "delivered":
+                    key, sid = entry.get("work_item_key") or "", entry.get("session_id") or ""
+                    rec = self._session_mgr.get(key) if self._session_mgr is not None else None
+                    if rec is None or rec.state != "ready" or rec.session_id != sid:
+                        text, final = self._turn_reply(entry.get("cwd") or "", sid, dispatch)
+                        if text is not None and final:
+                            logger.info("Task %s: its turn ended while the bridge was down", task_id)
+                            await self._send_task_complete(task_id, text or "(no reply)", exit_code=0)
+                        else:
+                            note = "The agent's session stopped before it replied (its bridge restarted)."
+                            await self._send_task_complete(
+                                task_id, f"{text}\n\n({note} Above is what it wrote until then.)"
+                                if text else note, exit_code=1)
+                        self._journal.done(dispatch)
+                        continue
+                elif step == "started" and not self._session_mode:
+                    await self._send_task_complete(
+                        task_id, "The agent's bridge restarted while it was working on this, so the work "
+                        "stopped. Send it again to start over.", exit_code=1)
+                    self._journal.done(dispatch)
                     continue
-            elif step == "started" and not self._session_mode:
-                await self._send_task_complete(
-                    task_id, "The agent's bridge restarted while it was working on this, so the work "
-                    "stopped. Send it again to start over.", exit_code=1)
-                self._journal.done(task_id)
-                continue
-            logger.info("Resuming task %s (%s before the restart)", task_id, step)
-            self._inflight_dispatches += 1
-            asyncio.ensure_future(self.handle_task_execute(entry.get("msg_id"), params))
+                logger.info("Resuming task %s (%s before the restart)", task_id, step)
+                self._inflight_dispatches += 1
+                asyncio.ensure_future(self.handle_task_execute(entry.get("msg_id"), params))
+            finally:
+                _DISPATCH.reset(token)
 
     # -- Main loop -----------------------------------------------------------
 

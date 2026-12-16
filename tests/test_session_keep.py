@@ -349,13 +349,13 @@ class OneTurnAtATime(unittest.TestCase):
             for _ in range(20):
                 await asyncio.sleep(0)
             self.assertEqual(delivered, ["t1"])  # the second waits for the first turn
-            self.assertEqual(b._session_awaiting["sid"]["task_id"], "t1")  # the first keeps its watch
+            self.assertEqual(b._session_awaiting["sid"]["event_id"], "t1")  # the first keeps its watch
             b._pending_session_tasks["t1"].set_result("reply one")
             await first
             for _ in range(20):
                 await asyncio.sleep(0)
             self.assertEqual(delivered, ["t1", "t2"])
-            self.assertEqual(b._session_awaiting["sid"]["task_id"], "t2")
+            self.assertEqual(b._session_awaiting["sid"]["event_id"], "t2")
             b._pending_session_tasks["t2"].set_result("reply two")
             await second
 
