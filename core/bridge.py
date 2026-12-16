@@ -3302,7 +3302,9 @@ class Bridge:
                         if self._shipper is not None:
                             # Already in the chat: its mirrored copy must not show twice.
                             self._shipper.expect_app_turn(session.session_id, content)
-                        text = await dr.ask_closed_session(session, content, mode, timeout_s)
+                        # The turn runs as long as it would in Claude Code (dr.TURN_MAX_S),
+                        # not the dispatch's timeout_s: a stopped turn loses its work.
+                        text = await dr.ask_closed_session(session, content, mode, dr.TURN_MAX_S)
                         await self._send_task_complete(
                             task_id, text or "(no reply)", exit_code=0)
                         return
@@ -3332,13 +3334,21 @@ class Bridge:
             report("received")
 
             # The reply ends with the session's Stop hook; the final text is
-            # flushed a moment later, so read again shortly after.
+            # flushed a moment later, so read again shortly after. Past timeout_s
+            # the wait goes on while the session is still in the turn (busy), up
+            # to dr.TURN_MAX_S: a long turn's reply still reaches the chat.
             loop = asyncio.get_event_loop()
-            deadline = loop.time() + timeout_s
+            started = loop.time()
             text = ""
-            while loop.time() < deadline:
+            while True:
+                waited = loop.time() - started
+                if waited >= dr.TURN_MAX_S or (
+                        waited >= timeout_s and not dr.still_working(session.session_id)):
+                    break
+                next_check = min(5.0, dr.TURN_MAX_S - waited,
+                                 timeout_s - waited if waited < timeout_s else 5.0)
                 try:
-                    await asyncio.wait_for(event.wait(), timeout=min(5.0, deadline - loop.time()))
+                    await asyncio.wait_for(event.wait(), timeout=next_check)
                 except asyncio.TimeoutError:
                     continue
                 event.clear()
@@ -3351,11 +3361,12 @@ class Bridge:
                     break
             if not text:
                 text = dr.reply_after(transcript, after)
-            await self._send_task_complete(
-                task_id,
-                text or "The session did not answer within the time limit. Continue it in Claude Code.",
-                exit_code=0 if text else 1,
-            )
+            if not text:
+                text = (dr.STILL_WORKING if dr.still_working(session.session_id)
+                        else "The session ended its turn without a reply. Continue it in Claude Code.")
+                await self._send_task_complete(task_id, text, exit_code=1)
+                return
+            await self._send_task_complete(task_id, text, exit_code=0)
         except dr.DirectReplyError as e:
             report("unreachable")
             await self._send_task_complete(task_id, str(e), exit_code=1)

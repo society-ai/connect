@@ -25,6 +25,7 @@ import logging
 import os
 import pathlib
 import re
+import signal
 import time
 from dataclasses import dataclass
 from typing import Optional
@@ -37,6 +38,12 @@ logger = logging.getLogger("direct_reply")
 RELAY_NAME = "Society AI"
 RELAY_TIMEOUT_S = 90.0
 DELIVERY_WAIT_S = 30.0
+# How long one turn the owner sent from the app may run in their session. A turn is real work
+# (tests, a deploy it watches): it runs as long as it would have run had they typed it in
+# Claude Code, up to this cap, never cut at the bridge's 10-minute dispatch timeout.
+TURN_MAX_S = 3 * 60 * 60.0
+TOO_LONG = "The session was still working after 3 hours, so it was stopped. Continue it in Claude Code."
+STILL_WORKING = "The session is still working after 3 hours. Its reply will be in Claude Code."
 
 # Transcript permission modes -> `claude --permission-mode` choices.
 _MODES = {
@@ -93,6 +100,13 @@ def permission_mode(transcript: pathlib.Path) -> str:
     return _MODES.get(mode, "manual")
 
 
+def still_working(session_id: str) -> bool:
+    """Whether the running session is in the middle of a turn: Claude Code marks its
+    registry entry busy while a turn runs, idle once it ends."""
+    live = st.running_session(session_id)
+    return live is not None and live.get("status") == "busy"
+
+
 def find_delivered(transcript: pathlib.Path, start: int, msg_id: str) -> Optional[int]:
     """Byte offset just past the relayed message's record, once it is in the transcript."""
     try:
@@ -139,16 +153,30 @@ def reply_after(transcript: pathlib.Path, offset: int) -> str:
 
 
 async def _run(cmd: list[str], cwd: str, timeout: float, env: Optional[dict] = None) -> tuple[int, str, str]:
+    """Run `cmd` in its own process group: on timeout the whole group is stopped, so the
+    commands a stopped turn started (a test run, a loop watching a deploy) stop with it."""
     proc = await asyncio.create_subprocess_exec(
         *cmd, cwd=cwd, env=env or os.environ.copy(),
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        start_new_session=True,
     )
     try:
         out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout)
     except asyncio.TimeoutError:
-        proc.kill()
+        _kill_group(proc)
+        await proc.wait()
         raise
     return proc.returncode or 0, out.decode(errors="replace"), err.decode(errors="replace")
+
+
+def _kill_group(proc: asyncio.subprocess.Process) -> None:
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        try:
+            proc.kill()
+        except ProcessLookupError:
+            pass
 
 
 # Set by the bridge's launcher and its own sessions; never part of the
@@ -192,7 +220,7 @@ async def ask_closed_session(session: DirectSession, text: str, mode: str, timeo
             cwd=session.cwd, timeout=timeout, env=owner_session_env(),
         )
     except asyncio.TimeoutError as e:
-        raise DirectReplyError("The session did not answer within the time limit. Continue it in Claude Code.") from e
+        raise DirectReplyError(TOO_LONG) from e
     except OSError as e:
         raise DirectReplyError(f"Could not reopen the session ({type(e).__name__}).") from e
     try:
