@@ -203,9 +203,13 @@ _CONTEXT_BLOCK_RE = re.compile(
 
 
 def _machine_turn(record: dict, text: str) -> bool:
-    """A user record the session's machinery wrote, not the owner."""
+    """A user record the session's machinery wrote, not the owner. A compaction's summary
+    (isCompactSummary) is one: Claude Code writes it as a user turn for the model. Shipped, it read as
+    the owner's long message, and landing between the owner's chat message and the agent's reply it
+    made the app save that reply a second time (Society AI, 2026-12-16)."""
     origin = record.get("origin") if isinstance(record.get("origin"), dict) else {}
-    return origin.get("kind") in _MACHINE_ORIGINS or bool(_MACHINE_TURN_RE.match(text))
+    return (bool(record.get("isCompactSummary")) or origin.get("kind") in _MACHINE_ORIGINS
+            or bool(_MACHINE_TURN_RE.match(text)))
 
 
 def _shippable_entries(record: dict, skills: Optional[dict] = None) -> list[dict]:

@@ -235,6 +235,12 @@ class Shipping(unittest.TestCase):
         ])
         self.assertEqual(texts, ["ship it", "typed here"])
 
+    def test_a_compaction_summary_stays_on_the_machine(self):
+        summary = _record("This session is being continued from a previous conversation that ran out of "
+                          "context. The summary below covers the earlier portion of the conversation.")
+        summary.update(isCompactSummary=True, isVisibleInTranscriptOnly=True)
+        self.assertEqual(self.entries([summary, _record("typed here")]), ["typed here"])
+
     def test_a_resumed_turn_from_the_app_ships_as_a_chat_echo_once(self):
         self.shipper.expect_app_turn("s1", "What is left?")
         texts = self.entries([_record("What is left?"), _record("What is left?")])
