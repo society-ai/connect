@@ -24,6 +24,7 @@ Env vars (see config.py for full validation):
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -85,7 +86,7 @@ from core.dispatch_journal import DispatchJournal
 from core import task_sessions as ts
 from core import git_state
 from core.install_identity import install_identity
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 logging.basicConfig(
     level=logging.INFO,
@@ -724,6 +725,9 @@ class Bridge:
     # dead turn is reported in seconds rather than at the task timeout, large
     # enough to be free next to the file read it costs.
     API_ERROR_POLL_S = 3.0
+    # How often a turn still working on the owner's chat message says so (the
+    # app's "still working" line, which trusts a beat for 7 minutes).
+    HEARTBEAT_S = 180.0
     # Dispatches accepted and not yet answered, on disk (core/dispatch_journal.py).
     _journal: Optional[DispatchJournal] = None
     _dispatches_resumed = False
@@ -2071,6 +2075,31 @@ class Bridge:
         except Exception as e:
             logger.debug("Delivery %s report failed: %s", state, e)
 
+    @contextlib.asynccontextmanager
+    async def _working_heartbeat(self, chat_id: str | None,
+                                 still_working: Callable[[], bool] | None = None):
+        """While the block runs, tell the owner's chat every HEARTBEAT_S that
+        the turn that took their message is still working on it, so a long turn
+        reads "still working" there instead of "hasn't answered yet". A beat is
+        skipped while ``still_working`` says no. Nothing without a chat."""
+        if not chat_id:
+            yield
+            return
+
+        async def beat() -> None:
+            while True:
+                await asyncio.sleep(self.HEARTBEAT_S)
+                if still_working is None or still_working():
+                    await self._report_delivery(chat_id, "working")
+
+        task = asyncio.ensure_future(beat())
+        try:
+            yield
+        finally:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
     async def _stream_delivery(self, task_id: str, state: str) -> None:
         """The delivery state as a `delivery` data part on the task's stream
         (task.status, not final). Same never-raise rule as the report."""
@@ -3304,7 +3333,8 @@ class Bridge:
                             self._shipper.expect_app_turn(session.session_id, content)
                         # The turn runs as long as it would in Claude Code (dr.TURN_MAX_S),
                         # not the dispatch's timeout_s: a stopped turn loses its work.
-                        text = await dr.ask_closed_session(session, content, mode, dr.TURN_MAX_S)
+                        async with self._working_heartbeat(delivery_chat_id):
+                            text = await dr.ask_closed_session(session, content, mode, dr.TURN_MAX_S)
                         await self._send_task_complete(
                             task_id, text or "(no reply)", exit_code=0)
                         return
@@ -3340,25 +3370,27 @@ class Bridge:
             loop = asyncio.get_event_loop()
             started = loop.time()
             text = ""
-            while True:
-                waited = loop.time() - started
-                if waited >= dr.TURN_MAX_S or (
-                        waited >= timeout_s and not dr.still_working(session.session_id)):
-                    break
-                next_check = min(5.0, dr.TURN_MAX_S - waited,
-                                 timeout_s - waited if waited < timeout_s else 5.0)
-                try:
-                    await asyncio.wait_for(event.wait(), timeout=next_check)
-                except asyncio.TimeoutError:
-                    continue
-                event.clear()
-                for delay in (2.0, 4.0):
-                    await asyncio.sleep(delay)
-                    text = dr.reply_after(transcript, after)
+            async with self._working_heartbeat(
+                    delivery_chat_id, lambda: dr.still_working(session.session_id)):
+                while True:
+                    waited = loop.time() - started
+                    if waited >= dr.TURN_MAX_S or (
+                            waited >= timeout_s and not dr.still_working(session.session_id)):
+                        break
+                    next_check = min(5.0, dr.TURN_MAX_S - waited,
+                                     timeout_s - waited if waited < timeout_s else 5.0)
+                    try:
+                        await asyncio.wait_for(event.wait(), timeout=next_check)
+                    except asyncio.TimeoutError:
+                        continue
+                    event.clear()
+                    for delay in (2.0, 4.0):
+                        await asyncio.sleep(delay)
+                        text = dr.reply_after(transcript, after)
+                        if text:
+                            break
                     if text:
                         break
-                if text:
-                    break
             if not text:
                 text = dr.reply_after(transcript, after)
             if not text:
@@ -3760,7 +3792,9 @@ class Bridge:
                 so_far, final = self._turn_reply(work_dir, rec.session_id, task_id)
                 if so_far is not None and final and not fut.done():
                     fut.set_result(so_far)
-            text, reported, outcome = await self._await_turn(fut, rec, work_dir, task_id)
+            # The wait ends within TURN_CHECK_S of the session stopping, so its beats stop with it.
+            async with self._working_heartbeat(delivery_chat_id):
+                text, reported, outcome = await self._await_turn(fut, rec, work_dir, task_id)
 
             # What the turn used, whatever it ended with (the tokens were spent either way).
             usage = self._turn_usage(work_dir, rec.session_id, task_id, agent_task_id, rec.chat_id)

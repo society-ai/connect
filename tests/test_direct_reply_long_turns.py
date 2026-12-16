@@ -116,7 +116,8 @@ class ReplyIntoDirectSession(unittest.TestCase):
         self.assertEqual(ask.await_args.args[3], dr.TURN_MAX_S)
         self.assertEqual(self.completed(), ("Both are pushed to main. The deploy finished.", 0))
 
-    def run_live(self, status, stop_after=None, reply="Both are pushed to main.", timeout_s=0.01):
+    def run_live(self, status, stop_after=None, reply="Both are pushed to main.", timeout_s=0.01,
+                 chat_id=None):
         """A running session; with ``stop_after``, its turn ends that many seconds in."""
         state = {"status": status, "stopped": False}
 
@@ -128,7 +129,7 @@ class ReplyIntoDirectSession(unittest.TestCase):
 
         async def scenario():
             work = asyncio.ensure_future(
-                self.b._reply_into_direct_session("t1", SESSION, "yes", None, timeout_s, False))
+                self.b._reply_into_direct_session("t1", SESSION, "yes", chat_id, timeout_s, False))
             if stop_after is not None:
                 await REAL_SLEEP(stop_after)
                 state["stopped"], state["status"] = True, "idle"
@@ -150,6 +151,30 @@ class ReplyIntoDirectSession(unittest.TestCase):
         text, code = self.completed()
         self.assertEqual(code, 1)
         self.assertIn("ended its turn without a reply", text)
+
+    def test_a_busy_session_tells_the_chat_it_is_still_working(self):
+        # asyncio.sleep is instant here, so the heartbeat beats on every pass of the loop.
+        self.b._report_delivery = mock.AsyncMock()
+        self.b._stream_delivery = mock.AsyncMock()
+        self.run_live("busy", stop_after=0.3, chat_id="chat-1")
+        states = [c.args for c in self.b._report_delivery.await_args_list]
+        self.assertIn(("chat-1", "received"), states)
+        self.assertIn(("chat-1", "working"), states)
+        self.assertEqual(self.completed(), ("Both are pushed to main.", 0))
+
+    def test_a_closed_session_turn_tells_the_chat_it_is_still_working(self):
+        self.b._report_delivery = mock.AsyncMock()
+        self.b._stream_delivery = mock.AsyncMock()
+
+        async def long_turn(*_a):
+            await REAL_SLEEP(0.05)
+            return "Done."
+
+        with mock.patch.object(st, "running_session", return_value=None), \
+                mock.patch.object(dr, "ask_closed_session", side_effect=long_turn):
+            asyncio.run(self.b._reply_into_direct_session("t1", SESSION, "yes", "chat-1", 600, False))
+        self.assertIn(("chat-1", "working"), [c.args for c in self.b._report_delivery.await_args_list])
+        self.assertEqual(self.completed(), ("Done.", 0))
 
     def test_a_session_still_busy_at_the_cap_says_so(self):
         with mock.patch.object(dr, "TURN_MAX_S", 0.2):
