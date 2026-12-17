@@ -139,11 +139,16 @@ def classify_sender(frame: Optional[dict], metadata: dict, owner_id: Optional[st
             f"Dropped a Society AI {session or 'platform'} dispatch: {why}."))
     # A group chat mention (A2A docs/design/group-chat.md §5.3): one session per
     # group, never the owner, whoever wrote, since anyone in the group shares the
-    # thread. The level is the group's, from the router's sender_access.
+    # thread. The level is the group's, from the router's sender_access; the
+    # agent's own owner writing gets act (as for the owner elsewhere, both the
+    # router's word and our login's owner id).
     group_id = str(frm.get("id") or "").strip()
     if kind == "group" and group_id:
+        access = metadata.get("sender_access") if isinstance(metadata.get("sender_access"), dict) else {}
+        owner_wrote = bool(access.get("kind") == "owner" and owner_id
+                           and str(metadata.get("user_id") or "") == str(owner_id))
         return group_sender(group_id, str(frm.get("name") or "").strip(), metadata,
-                            labelled=isinstance(frm.get("place"), dict))
+                            labelled=isinstance(frm.get("place"), dict), owner_wrote=owner_wrote)
 
     name = str(frm.get("name") or "").strip()
     # The late answer to a message this agent sent from one of its owner's
@@ -169,12 +174,18 @@ def classify_sender(frame: Optional[dict], metadata: dict, owner_id: Optional[st
     return Sender(is_owner=False, key=key, label=label, permission=permission, group=group)
 
 
-def group_sender(group_id: str, name: str, metadata: dict, labelled: bool = False) -> Sender:
+def group_sender(group_id: str, name: str, metadata: dict, labelled: bool = False,
+                 owner_wrote: bool = False) -> Sender:
     """A group chat's sender. Since group chats came to every place (A2A docs/design/group-chat.md §12) the
     router's frame carries from.place and from.name is the chat's full label ("Group: Field notes",
-    "Project chat: Lisbon meetup"), used as is; an older frame has only the group's name."""
+    "Project chat: Lisbon meetup"), used as is; an older frame has only the group's name.
+
+    ``owner_wrote``: the agent's own owner wrote the message. The router sends the owner without a
+    level (the owner has no limits), which read as chat, so the owner got less in their agent's group
+    chat than any member at act. The owner gets act: the most a group session has, as it is never the
+    owner's own session."""
     access = metadata.get("sender_access") if isinstance(metadata.get("sender_access"), dict) else {}
-    permission = access.get("permission")
+    permission = "act" if owner_wrote else access.get("permission")
     if permission not in PERMISSION_LEVELS:
         permission = DEFAULT_PERMISSION
     if labelled:

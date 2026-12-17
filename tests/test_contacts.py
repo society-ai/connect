@@ -125,6 +125,19 @@ class ClassifySender(unittest.TestCase):
         self.assertEqual(classify_sender(frame, {"user_id": OWNER_ID, "sender_access": {"permission": "owner"}},
                                          OWNER_ID).permission, "chat")
 
+    def test_the_owner_writing_in_a_group_chat_gets_act_in_the_groups_session(self):
+        # The router sends the owner as {"kind": "owner"} with no level; it read as chat, so the agent
+        # could not use its tools when its own owner asked it something in the group (2026-12-17).
+        frame = {"from": {"kind": "group", "id": "g-1", "name": "Builders", "sender": "Lior", "message_id": 19},
+                 "session": "group:g-1"}
+        owner = {"user_id": OWNER_ID, "sender_access": {"kind": "owner", "source": "owner"}}
+        s = classify_sender(frame, owner, OWNER_ID)
+        self.assertEqual((s.permission, s.is_owner, s.session), ("act", False, "group:g-1"))
+        # The router's word alone is not enough: the dispatch's user id must be our owner's.
+        self.assertEqual(classify_sender(frame, {**owner, "user_id": "someone-else"}, OWNER_ID).permission, "chat")
+        self.assertEqual(classify_sender(frame, {"sender_access": {"kind": "owner"}}, OWNER_ID).permission, "chat")
+        self.assertEqual(classify_sender(frame, owner, None).permission, "chat")
+
     def test_a_place_chat_keeps_its_full_label(self):
         # A2A docs/design/group-chat.md §12: from.place is set and from.name is the chat's whole label.
         frame = {"from": {"kind": "group", "id": "gc-1", "name": "Project chat: Lisbon meetup", "sender": "dana",
