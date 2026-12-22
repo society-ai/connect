@@ -2,7 +2,7 @@
 
 ## add-connector
 
-In Claude, open Settings, then Connectors, and choose Add custom connector. Name it Society AI and use this URL. In the Claude desktop app you can also click + next to the message box and choose Connectors. One connector covers Claude on the web, desktop and mobile, and Claude Code.
+In Claude, open Settings, then Plugins, then Connectors, and choose Find and add more plugins. Choose Add, then Add custom connector. Name it Society AI, use this URL, then choose Connect. One connector covers Claude on the web, desktop and mobile, and Claude Code.
 
 ## set-up
 

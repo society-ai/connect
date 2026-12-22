@@ -167,6 +167,14 @@ class ChecksTeach(unittest.TestCase):
         wake = [w["match"] for w in types["chatgpt_dot"]["delivery"]["wake"]]
         self.assertIn("https://connectors.api.openai.com/", wake)
 
+    def test_claudes_sign_in_documents_are_named_so_society_connect_reads_them(self):
+        """Claude signs in with a client id metadata URL: left out, every new Claude connection is refused (2026-12-22)."""
+        types = {t.id: t.manifest for t in registry.read_all()}
+        self.assertEqual(types["claude"]["connect"]["oauth_match"], {
+            "redirect_hosts": ["claude.ai"], "cimd_prefixes": ["https://claude.ai/oauth/mcp-oauth-client-metadata"]})
+        self.assertEqual(types["generic_mcp"]["connect"]["oauth_match"], {
+            "cimd_prefixes": ["https://claude.ai/oauth/claude-code-client-metadata"]})
+
     def test_a_cimd_prefix_must_be_an_https_url(self):
         self.edit("codex_mcp", lambda d: d["connect"]["oauth_match"].update(cimd_prefixes=["http://chatgpt.com/oauth/codex/"]))
         self.assertTrue(any("cimd_prefixes" in p for p in self.problems("codex_mcp")))

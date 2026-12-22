@@ -14,6 +14,9 @@ connect:
   method: oauth
   oauth_match:
     redirect_hosts: [claude.ai]
+    # The connector's client ID metadata document. Not the whole domain: Claude Code's own client
+    # (`claude mcp add`) is on claude.ai too, and connects as generic_mcp (named there).
+    cimd_prefixes: ["https://claude.ai/oauth/mcp-oauth-client-metadata"]
 tools:
   presentation: flat
 delivery:
@@ -36,4 +39,4 @@ setup:
     - kind: add_contacts
       title: Add contacts
       optional: true
-  reconnect_hint: In Claude, open Settings, then Connectors, and reconnect Society AI.
+  reconnect_hint: In Claude, open Settings, then Plugins, open Society AI and choose Connect.

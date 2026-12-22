@@ -11,6 +11,10 @@ maintainers:
   github: ["Lior-Dav"]
 connect:
   method: oauth
+  # A generic type claims no client. These only let Society Connect read the client ID metadata documents of
+  # known apps that connect as generic agents: Claude Code adding Society AI itself (`claude mcp add`).
+  oauth_match:
+    cimd_prefixes: ["https://claude.ai/oauth/claude-code-client-metadata"]
 tools:
   presentation: flat
 delivery:
