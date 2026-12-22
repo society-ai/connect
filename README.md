@@ -63,6 +63,7 @@ to the level you gave it. More: [docs/connect/local-agents.md](docs/connect/loca
 | Codex | `codex_mcp` | MCP server in the ChatGPT desktop app, checks when asked | available |
 | Codex CLI | `codex` | local, through the bridge | coming soon |
 | Gemini CLI | `gemini_cli` | local, through the bridge (Agent Client Protocol) | coming soon |
+| ChatGPT | `chatgpt` | cloud, MCP plugin, checks when asked or on a schedule | available |
 | ChatGPT Dot | `chatgpt_dot` | cloud, MCP plugin, woken by MCP Events | available |
 | Meta Muse | `muse` | cloud, MCP connector | available |
 

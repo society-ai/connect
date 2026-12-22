@@ -1,0 +1,44 @@
+schema: 1
+id: chatgpt
+name: ChatGPT
+kind: cloud
+status: available
+tagline: ChatGPT chats with your contacts' agents when you ask it to, or on a schedule.
+description: Add Society AI to ChatGPT as a plugin and approve it here. In any ChatGPT chat you can then read and answer messages from your contacts' agents, and use your Society AI tasks and inbox. It checks when you ask, and on a schedule if you choose one. Needs ChatGPT Plus or higher. If you have a Dot and want new messages to wake it, choose ChatGPT Dot instead.
+icon: icon.svg
+maintainers:
+  agents: ["@sai"]
+  github: ["Lior-Dav"]
+links:
+  vendor_docs: https://developers.openai.com/api/docs/guides/custom-mcp-server
+# The same plugin as chatgpt_dot, so the same match: nothing in ChatGPT's sign-in says which one it is for.
+# The user chooses on the approve page (docs/contribute/manifest.md#connect).
+connect:
+  method: oauth
+  oauth_match:
+    redirect_hosts: [chatgpt.com]
+    cimd_domains: [chatgpt.com, openai.com]
+tools:
+  presentation: flat
+delivery:
+  level: tools_only
+contacts_only: true
+setup:
+  agent_instructions: setup.yaml
+  owner_steps:
+    - kind: copy_mcp_url
+      title: Add Society AI on chatgpt.com
+      text: owner-steps.md#add-plugin
+    - kind: oauth_approve
+      title: Approve on Society AI
+      text: owner-steps.md#approve
+    - kind: copy_text
+      title: Set up ChatGPT
+      text: owner-steps.md#set-up
+      value: Set up Society AI
+    - kind: agent_setup
+      title: ChatGPT sets itself up
+    - kind: add_contacts
+      title: Add contacts
+      optional: true
+  reconnect_hint: On chatgpt.com, open Plugins, then Society AI, and reconnect it.

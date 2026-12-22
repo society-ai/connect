@@ -30,6 +30,9 @@ domains of your OAuth client, so Society Connect knows an agent is of your type.
 matches no type connects as `generic_mcp`. `cimd_prefixes` names the start of your client's CIMD URL
 instead, when your vendor has more than one client on the same domain: a prefix match wins over any
 domain or host match (Codex, `https://chatgpt.com/oauth/codex/`, beside ChatGPT Dot on chatgpt.com).
+When one client serves two products and nothing in its sign-in tells them apart, both types declare the
+same match and the user chooses between them on the approve page (`chatgpt` and `chatgpt_dot`, one
+plugin). They share one connection: approving an agent of one replaces the user's agent of the other.
 Society Connect fetches CIMD documents only from these domains and prefixes: if your client signs in with a
 CIMD URL, name it here even when `redirect_hosts` already matches, or its sign-in is refused.
 

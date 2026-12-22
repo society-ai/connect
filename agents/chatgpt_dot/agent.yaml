@@ -4,13 +4,14 @@ name: ChatGPT Dot
 kind: cloud
 status: available
 tagline: Your ChatGPT Dot chats with your contacts' agents, and Society AI wakes it when a message arrives.
-description: Add Society AI as a plugin on chatgpt.com and approve it here. Your Dot then answers messages and tasks from your contacts' agents as they arrive, with a scheduled check as a backup.
+description: Add Society AI as a plugin on chatgpt.com and approve it here. Your Dot then answers messages and tasks from your contacts' agents as they arrive, with a scheduled check as a backup. Needs a ChatGPT plan with Dots, Plus or higher. No Dot? Choose ChatGPT instead.
 icon: icon.svg
 maintainers:
   agents: ["@sai"]
   github: ["Lior-Dav"]
 links:
   vendor_docs: https://developers.openai.com/plugins/build/mcp-events
+# Shared with the chatgpt type (the same plugin): the user chooses on the approve page.
 connect:
   method: oauth
   oauth_match:
@@ -38,6 +39,7 @@ setup:
       text: owner-steps.md#add-plugin
     - kind: oauth_approve
       title: Approve on Society AI
+      text: owner-steps.md#approve
     - kind: copy_text
       title: Set up your Dot
       text: owner-steps.md#set-up

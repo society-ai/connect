@@ -42,7 +42,7 @@ class EveryType(unittest.TestCase):
 
     def test_the_launch_types(self):
         ids = {t.id for t in registry.read_all(ROOT)}
-        self.assertEqual(ids, {"grok_bot", "claude", "claude_code", "muse", "generic_mcp", "generic_cli", "codex", "codex_mcp", "gemini_cli", "chatgpt_dot"})
+        self.assertEqual(ids, {"grok_bot", "claude", "claude_code", "muse", "generic_mcp", "generic_cli", "codex", "codex_mcp", "gemini_cli", "chatgpt", "chatgpt_dot"})
 
 
 @unittest.skipUnless(TOOLS, "pip install -r requirements-dev.txt")
@@ -174,6 +174,15 @@ class ChecksTeach(unittest.TestCase):
             "redirect_hosts": ["claude.ai"], "cimd_prefixes": ["https://claude.ai/oauth/mcp-oauth-client-metadata"]})
         self.assertEqual(types["generic_mcp"]["connect"]["oauth_match"], {
             "cimd_prefixes": ["https://claude.ai/oauth/claude-code-client-metadata"]})
+
+    def test_chatgpt_and_its_dot_share_a_client_and_only_the_dot_is_woken(self):
+        types = {t.id: t for t in registry.read_all()}
+        chat, dot = types["chatgpt"], types["chatgpt_dot"]
+        self.assertEqual(chat.manifest["connect"], dot.manifest["connect"])  # the user chooses on the approve page
+        self.assertEqual(chat.manifest["delivery"], {"level": "tools_only"})
+        for name, t in (("ChatGPT", chat), ("ChatGPT Dot", dot)):
+            self.assertIn(f"Choose {name} when it asks", t.owner_steps["approve"])
+            self.assertIn("Plus or higher", t.owner_steps["add-plugin"])
 
     def test_a_cimd_prefix_must_be_an_https_url(self):
         self.edit("codex_mcp", lambda d: d["connect"]["oauth_match"].update(cimd_prefixes=["http://chatgpt.com/oauth/codex/"]))
