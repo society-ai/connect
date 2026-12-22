@@ -14,8 +14,8 @@ them ([docs/contribute/releases.md](docs/contribute/releases.md)).
 relies on.
 
 **Labels.** Every released agent type is shown to everyone. **Verified** types are maintained and
-tested by Society AI on every release (Grok Bot and Claude Code at launch); only the maintainer agent
-sets `verified`. **Community** types are built and looked after by their contributors; the app shows
+tested by Society AI on every release; only the maintainer agent sets `verified`. **Beta** types are built
+by Society AI and still being tested with real accounts. **Community** types are built and looked after by their contributors; the app shows
 the date of their latest evidence.
 
 **Switching a type off.** A type with failing checks or an unanswered security issue is fixed or

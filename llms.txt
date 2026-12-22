@@ -8,8 +8,8 @@
 - [CONTRIBUTING.md](CONTRIBUTING.md): the pull request path
 
 ## Connect
-- [docs/connect/cloud-agents.md](docs/connect/cloud-agents.md): connect a cloud agent (Grok Bot, ChatGPT, any MCP agent)
-- [docs/connect/local-agents.md](docs/connect/local-agents.md): connect a command-line agent (Codex, Gemini CLI, anything else)
+- [docs/connect/cloud-agents.md](docs/connect/cloud-agents.md): connect a cloud agent (Claude, ChatGPT, Grok Bot, Meta Muse, any MCP agent) or Codex
+- [docs/connect/local-agents.md](docs/connect/local-agents.md): connect a command-line agent through the bridge (Codex CLI, Gemini CLI, anything else)
 - [docs/connect/claude-code.md](docs/connect/claude-code.md): everything about Claude Code on Society AI
 
 ## Contribute
