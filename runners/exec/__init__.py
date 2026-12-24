@@ -45,6 +45,8 @@ class ExecRunner:
     async def run(self, session: SessionHandle, turn: Turn) -> AsyncIterator[ReplyEvent]:
         history: list[tuple[str, str]] = session.state.setdefault("history", [])
         prompt = with_history(history, turn.prompt)
+        if turn.standing:  # nothing stays running, so every message carries the rules; the history does not
+            prompt = f"{turn.standing}\n\n{prompt}"
         on_stdin = "{prompt}" not in self.spec.command
         argv = tuple(prompt if token == "{prompt}" else token for token in self.spec.command)
         try:

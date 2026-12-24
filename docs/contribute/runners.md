@@ -31,7 +31,9 @@ class Runner(Protocol):
 ```
 
 A `Turn` carries the prompt core built (standing instructions, the work, the sender's limits), whether it is
-the owner's, and a contact's level. A runner starts only the programs its manifest's `permissions.binaries`
+the owner's, and a contact's level. `standing` holds the rules for the whole conversation (Society AI's rule
+about other people's messages, and the platform's own): the runner must put them in front of the agent, once
+in a session that keeps its context and on every message otherwise. A runner starts only the programs its manifest's `permissions.binaries`
 declares (`check_allowed`), and its program never inherits the agent's key or Society AI's settings
 (`child_env`).
 

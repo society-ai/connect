@@ -72,6 +72,7 @@ from core.contacts import (
     clamp,
     classify_sender,
     contact_work_item_key,
+    content_warning,
     limit_line,
     owner_id_from_jwt,
     strip_private_blocks,
@@ -1437,6 +1438,9 @@ class Bridge:
                             # lower than what the platform says.
                             content = limit_line(sender) + "\n\n" + content
                             permission = sender.permission
+                        warning = content_warning(sender)
+                        if warning:
+                            content = warning + "\n\n" + content
                         # Sidebar groups are per sender and can hold several
                         # of this machine's agents, so titles name the agent.
                         agent_label = os.getenv("DISPLAY_NAME", "").strip() or self.ctx.name
@@ -1450,7 +1454,7 @@ class Bridge:
                         if self._runner is not None:
                             await self._execute_via_runner(
                                 task_id, str(work_item_key), content, standing_text=standing_text,
-                                sender=sender, permission=permission, delivery_chat_id=delivery_chat_id,
+                                protocol_text=protocol_text, sender=sender, permission=permission, delivery_chat_id=delivery_chat_id,
                                 attachments=attachments,
                             )
                             return
@@ -3441,6 +3445,7 @@ class Bridge:
         work_item_key: str,
         content: str,
         standing_text: str = "",
+        protocol_text: str = "",
         sender: Sender | None = None,
         permission: str | None = None,
         delivery_chat_id: str | None = None,
@@ -3449,7 +3454,7 @@ class Bridge:
         """Run one turn through the agent type's runner (core/runner.py) and complete the A2A task with its
         reply. core already decided the sender, the conversation and the prompt; the runner only runs it.
         The message's files are downloaded first and named in the prompt, as for Claude Code sessions."""
-        from core.runner import ConversationRef, Turn
+        from core.runner import ConversationRef, Turn, standing_rules
 
         owner = sender is None or sender.is_owner
         if attachments:
@@ -3464,7 +3469,7 @@ class Bridge:
                 session = await self._runner.start(ConversationRef(work_item_key, cwd=self.ctx.work_dir))
                 self._runner_sessions[work_item_key] = session
             prompt = f"{standing_text}\n\n{content}" if standing_text else content
-            turn = Turn(task_id, prompt, owner=owner, permission=permission)
+            turn = Turn(task_id, prompt, owner=owner, permission=permission, standing=standing_rules(protocol_text))
             final, error = None, None
             async for event in self._runner.run(session, turn):
                 if event.kind == "final":

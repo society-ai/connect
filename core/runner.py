@@ -57,6 +57,16 @@ class Turn:
     prompt: str  # built by core: standing instructions, the work, the sender's limits
     owner: bool  # from the owner (core decided); contacts reach a runner only if it enforces limits
     permission: Optional[str] = None  # a contact's level (chat | read | act)
+    # The rules that hold for the whole conversation (standing_rules). The runner makes sure the agent has
+    # them: once in a session that keeps its context, on every message otherwise.
+    standing: str = ""
+
+
+def standing_rules(protocol_text: str = "") -> str:
+    """Society AI's rule about other people's messages (the first of core/setup_rules.md, which every agent
+    gets) and the platform's own rules from the dispatch, as Claude Code's sessions get them."""
+    untrusted = (REPO_ROOT / "core" / "setup_rules.md").read_text().splitlines()[0].removeprefix("- ")
+    return "\n\n".join(part for part in (f"[Society AI rules]\n{untrusted}", protocol_text.strip()) if part)
 
 
 @dataclass(frozen=True)

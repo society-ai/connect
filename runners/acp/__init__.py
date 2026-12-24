@@ -152,8 +152,11 @@ class AcpRunner:
         self._owner_turn[session_id] = turn.owner
         while not queue.empty():
             queue.get_nowait()  # anything left from a turn that already ended
+        # The agent keeps its context, so it gets the rules once, and again only if they changed
+        new_rules = turn.standing if turn.standing != session.state.get("standing") else ""
+        text = f"{new_rules}\n\n{turn.prompt}" if new_rules else turn.prompt
         prompt = asyncio.ensure_future(self._request(
-            "session/prompt", {"sessionId": session_id, "prompt": [{"type": "text", "text": turn.prompt}]},
+            "session/prompt", {"sessionId": session_id, "prompt": [{"type": "text", "text": text}]},
             timeout=self.timeout_s,
         ))
         chunks: list[str] = []
@@ -186,6 +189,7 @@ class AcpRunner:
             await self.cancel(session)
             yield ReplyEvent("error", f"{self.spec.type_id}: {e or 'no answer in time'}")
             return
+        session.state["standing"] = turn.standing
         stop = result.get("stopReason", "end_turn")
         text = "".join(chunks).strip()
         if stop == "refusal" and not text:
