@@ -11,7 +11,7 @@ import os
 import re
 import sys
 
-__version__ = "0.51.0"
+__version__ = "0.52.0"
 
 # -- Required / core ---------------------------------------------------------
 
