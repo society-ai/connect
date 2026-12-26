@@ -16,9 +16,10 @@ connect:
     redirect_hosts: [example.com]
 tools:
   presentation: flat
+# When something outside can start your agent (a webhook, an API trigger, MCP Events), use wake_pull and a wake
+# style: docs/contribute/wake-styles.md. Otherwise it reads messages when its user asks, never on a schedule.
 delivery:
-  level: scheduled_pull
-  schedule_minutes: 30
+  level: tools_only
 contacts_only: true
 setup:
   agent_instructions: setup.yaml

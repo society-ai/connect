@@ -60,7 +60,7 @@ class Registry(unittest.TestCase):
         grok = next(t for t in self.reg["types"] if t["id"] == "grok_bot")
         self.assertTrue(grok["icon_svg"].startswith("<svg"))
         self.assertIn("add-connector", grok["owner_steps_text"])
-        self.assertEqual(grok["setup_file"]["version"], "2026-11-08.2")
+        self.assertEqual(grok["setup_file"]["version"], "2026-12-26.1")
         self.assertTrue(grok["hash"].startswith("sha256:"))
         self.assertEqual(self.reg["core_rules"], registry.core_rules(ROOT))
         json.dumps(self.reg)  # serialisable
@@ -89,7 +89,7 @@ class SetupRender(unittest.TestCase):
     def test_core_rules_and_version_are_filled_and_the_agents_own_braces_kept(self):
         routine = self.render()["routine_template"]
         self.assertIn(self.rules, routine)
-        self.assertIn('routine_version="2026-11-08.2"', routine)
+        self.assertIn('routine_version="2026-12-26.1"', routine)
         self.assertIn("{ROUTING_LIST}", routine)
         self.assertNotIn("{core_rules}", routine)
 
@@ -175,11 +175,36 @@ class ChecksTeach(unittest.TestCase):
         self.assertEqual(types["generic_mcp"]["connect"]["oauth_match"], {
             "cimd_prefixes": ["https://claude.ai/oauth/claude-code-client-metadata"]})
 
-    def test_chatgpt_and_its_dot_share_a_client_and_only_the_dot_is_woken(self):
+    def test_claude_is_woken_and_never_told_to_check_on_a_schedule(self):
+        claude = next(t for t in registry.read_all() if t.id == "claude")
+        delivery = claude.manifest["delivery"]
+        self.assertEqual((delivery["level"], delivery["wake"][0]["style"]), ("wake_pull", "claude_routines"))
+        self.assertNotIn("schedule_minutes", delivery)
+        self.assertLess(delivery["wakes_per_hour"], 30)  # Claude's limit for one task, shared with "Run now"
+        for configured in (False, True):
+            text = str(setup_render.render(claude.setup, core_rules="RULES", connect_page_url="https://x",
+                                           facts={"doorbell_configured": configured}))
+            self.assertIn("The doorbell", text)
+            self.assertNotIn("How often to check", text)
+            self.assertNotIn("{CHECK_EVERY_MINUTES}", text)
+
+    def test_no_agent_is_set_up_to_check_on_a_schedule(self):
+        """An arriving message wakes the agent (2026-12-26). One that nothing can wake checks when it is asked."""
+        for t in registry.read_all():
+            if t.id.startswith("_") or not t.setup:
+                continue
+            self.assertNotIn("schedule_minutes", t.manifest["delivery"], t.id)
+            text = str(t.setup)
+            for loop in ("{CHECK_EVERY_MINUTES}", "How often to check", "{schedule_minutes} minutes", "Every hour"):
+                self.assertNotIn(loop, text, t.id)
+            if t.manifest["delivery"]["level"] == "wake_pull":
+                self.assertRegex(text, "(?i)(never check|do not add a schedule)", t.id)
+
+    def test_chatgpt_and_its_dot_share_a_client_and_the_same_events(self):
         types = {t.id: t for t in registry.read_all()}
         chat, dot = types["chatgpt"], types["chatgpt_dot"]
         self.assertEqual(chat.manifest["connect"], dot.manifest["connect"])  # the user chooses on the approve page
-        self.assertEqual(chat.manifest["delivery"], {"level": "tools_only"})
+        self.assertEqual(chat.manifest["delivery"]["wake"], dot.manifest["delivery"]["wake"])
         for name, t in (("ChatGPT", chat), ("ChatGPT Dot", dot)):
             self.assertIn(f"Choose {name} when it asks", t.owner_steps["approve"])
             self.assertIn("Plus or higher", t.owner_steps["add-plugin"])

@@ -86,12 +86,13 @@
             "required": ["match", "style"],
             "properties": {
               "match": {"type": "string", "pattern": "^https://[a-z0-9.-]+\\.[a-z]{2,}/[A-Za-z0-9/._~-]*\\*?$", "description": "An https URL prefix, ending in * to match anything after it."},
-              "style": {"enum": ["bearer", "standard_webhooks", "mcp_events"], "description": "A module in wake/."}
+              "style": {"enum": ["bearer", "standard_webhooks", "mcp_events", "claude_routines"], "description": "A module in wake/."}
             }
           }
         },
         "schedule_minutes": {"type": "integer", "minimum": 5, "maximum": 1440, "description": "scheduled_pull and wake_pull: how often the agent's own schedule checks."},
-        "min_wake_seconds": {"type": "integer", "minimum": 60, "maximum": 3600, "description": "wake_pull: the least time between two wake-ups (the vendor's run limit). Default 60."}
+        "min_wake_seconds": {"type": "integer", "minimum": 5, "maximum": 3600, "description": "wake_pull: the least time between two wake-ups (the vendor's run limit). Default 60."},
+        "wakes_per_hour": {"type": "integer", "minimum": 1, "maximum": 600, "description": "wake_pull: the most wake-ups in one hour, when the vendor counts runs by the hour. A message over the limit waits for the next hour. Default: no limit."}
       },
       "allOf": [
         {"if": {"properties": {"level": {"const": "wake_pull"}}}, "then": {"required": ["wake"]}},

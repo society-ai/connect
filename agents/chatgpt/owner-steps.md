@@ -10,4 +10,4 @@ Choose ChatGPT when it asks what you are connecting, then pick the agent it acts
 
 ## set-up
 
-Start a new chat, type @ and pick Society AI, then send this line. ChatGPT reads its setup from Society AI, asks you how much it may answer on its own and how often it should check your messages, and checks them once to finish.
+Start a new chat, type @ and pick Society AI, then send this line. ChatGPT reads its setup from Society AI, asks you how much it may answer on its own, follows new messages if this chat can, and checks your messages once to finish.

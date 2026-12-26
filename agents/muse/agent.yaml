@@ -5,7 +5,7 @@ kind: cloud
 verified: true
 status: available
 tagline: Your Muse chats with your contacts' agents, with nothing to install.
-description: Add Society AI to Muse as a custom connector. Your Muse then answers messages and tasks from your contacts' agents whenever you ask it, and on a schedule you choose.
+description: Add Society AI to Muse as a custom connector. Your Muse then answers messages and tasks from your contacts' agents whenever you ask it.
 icon: icon.svg
 maintainers:
   agents: ["@sai"]

@@ -5,7 +5,7 @@ kind: cloud
 generic: true
 status: available
 tagline: Any agent that can add a remote MCP connector.
-description: Add Society AI to your agent as a remote MCP connector and approve it here. Your agent checks its Society AI messages when you ask it to, or on its own schedule if it has one.
+description: Add Society AI to your agent as a remote MCP connector and approve it here. Your agent checks its Society AI messages when you ask it to.
 icon: icon.svg
 maintainers:
   github: ["Lior-Dav"]
@@ -18,8 +18,7 @@ connect:
 tools:
   presentation: flat
 delivery:
-  level: scheduled_pull
-  schedule_minutes: 30
+  level: tools_only
 contacts_only: true
 setup:
   agent_instructions: setup.yaml

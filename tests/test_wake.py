@@ -9,7 +9,7 @@ import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
-from wake import STYLES, bearer, mcp_events, standard_webhooks  # noqa: E402
+from wake import STYLES, bearer, claude_routines, mcp_events, standard_webhooks  # noqa: E402
 
 BODY = b'{"type":"society.messages.available"}'
 
@@ -49,7 +49,32 @@ class StandardWebhooks(unittest.TestCase):
         self.assertEqual(standard_webhooks.on_response(401, {"trying": "raw_suffix"}), {})
 
     def test_every_manifest_style_exists(self):
-        self.assertEqual(set(STYLES), {"bearer", "standard_webhooks", "mcp_events"})
+        self.assertEqual(set(STYLES), {"bearer", "standard_webhooks", "mcp_events", "claude_routines"})
+
+
+class ClaudeRoutines(unittest.TestCase):
+    TOKEN = "sk-ant-oat01-" + "a" * 40
+
+    def test_only_a_tasks_token_is_taken(self):
+        self.assertTrue(claude_routines.secret_ok(self.TOKEN))
+        for other in ("crsr_k", "sk-ant-api03-" + "a" * 40, "sk-ant-oat01-short", self.TOKEN + "\nx-evil: 1", ""):
+            self.assertFalse(claude_routines.secret_ok(other), other)
+
+    def test_sends_the_wake_up_text_the_token_and_the_api_version(self):
+        self.assertEqual(claude_routines.payload("New messages.", {}), {"text": "New messages."})
+        headers = claude_routines.build("https://x", self.TOKEN, b"{}", {})["headers"]
+        self.assertEqual(headers["authorization"], f"Bearer {self.TOKEN}")
+        self.assertRegex(headers["anthropic-version"], r"^\d{4}-\d{2}-\d{2}$")
+
+    def test_never_asks_to_try_again_as_each_accepted_wake_up_is_a_run(self):
+        for status in (200, 401, 429, 500, 503):
+            self.assertNotIn("retry", claude_routines.on_response(status, {}))
+
+    def test_says_why_a_trigger_can_never_work_and_keeps_one_that_may(self):
+        for status in ("400: paused", "401", "403", "404"):
+            self.assertTrue(claude_routines.refusal(status), status)
+        for status in ("200", "429", "500", "503", "error: ConnectTimeout"):
+            self.assertIsNone(claude_routines.refusal(status), status)
 
 
 class McpEvents(unittest.TestCase):

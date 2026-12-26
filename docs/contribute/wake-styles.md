@@ -17,6 +17,7 @@ delivery:
 |---|---|---|
 | `bearer` | starts with `crsr_` | `Authorization: Bearer <key>` |
 | `standard_webhooks` | starts with `whsec_` | Standard Webhooks signature headers; learns the receiver's key derivation |
+| `claude_routines` | starts with `sk-ant-oat01-`: the token of a Claude cloud scheduled task's API trigger | `Authorization: Bearer <key>`, `anthropic-version` and `{"text": <wake-up text>}` |
 | `mcp_events` | the app's own `whsec_` secret, given in `events/subscribe` | one signed `society.messages.waiting` event (MCP Events, draft SEP-3415) |
 
 With `mcp_events` the user pastes nothing: the agent's app subscribes over MCP with its callback URL and
@@ -27,6 +28,10 @@ the vendor's run limit (ChatGPT allows 30 runs an hour: 120 seconds). The event'
 (`EVENT_TEXT`), never instructions: what to do lives in the event's description and in the task the agent
 set up. A delivery answered 410 means the app dropped the subscription, so Society Connect stops ringing
 until it subscribes again.
+
+`delivery.wakes_per_hour` is for vendors that count runs by the hour (Claude allows 30 for one task): the
+first messages then wake the agent at once, and only a very busy hour has to wait. A style with
+`refusal()` is tried once while the owner saves the trigger, so a wrong token is refused on the spot.
 
 These modules are the only code from this repo that runs on Society AI's servers. They get the URL,
 the key, the fixed body and their own small state, nothing else: no database, no tokens, no message

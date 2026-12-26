@@ -14,12 +14,16 @@ Each style module has:
                                                  again at once (at most MAX_ATTEMPTS per wake-up)
     payload(text, state) -> dict                 optional: the body to send, when the style defines it
                                                  (otherwise Society Connect's fixed wake-up body)
+    refusal(status) -> str | None                optional: Society Connect rings once while the owner saves
+                                                 the trigger, and this says why it cannot work ("401: ...").
+                                                 A refused trigger is not kept
 
 mcp_events also defines verification() and verified(), for the challenge Society Connect sends when an
 agent's app subscribes.
 """
 
-from . import bearer, mcp_events, standard_webhooks
+from . import bearer, claude_routines, mcp_events, standard_webhooks
 
-STYLES = {"bearer": bearer, "standard_webhooks": standard_webhooks, "mcp_events": mcp_events}
+STYLES = {"bearer": bearer, "standard_webhooks": standard_webhooks, "mcp_events": mcp_events,
+          "claude_routines": claude_routines}
 MAX_ATTEMPTS = 4

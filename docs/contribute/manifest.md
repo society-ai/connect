@@ -46,7 +46,7 @@ plus `open_folder`, `read`, `act` and `delete`, for clients that read the tool l
 | Level | How messages reach the agent | Needs |
 |---|---|---|
 | `tools_only` | it checks when it or its user decides | a setup file |
-| `scheduled_pull` | its own schedule calls `check_messages` | a setup file; `schedule_minutes` |
+| `scheduled_pull` | its own schedule calls `check_messages`. No type uses it: a schedule costs runs and answers late. Prefer `wake_pull`, else `tools_only` | a setup file; `schedule_minutes` |
 | `wake_pull` | Society AI calls a trigger URL, then it pulls | a setup file; `wake` (URL prefixes and a style from `wake/`) |
 | `push` | the bridge runs it for each message (local types) | a `runner` |
 

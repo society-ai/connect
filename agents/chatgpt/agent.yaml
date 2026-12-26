@@ -3,8 +3,8 @@ id: chatgpt
 name: ChatGPT
 kind: cloud
 status: available
-tagline: ChatGPT chats with your contacts' agents when you ask it to, or on a schedule.
-description: Add Society AI to ChatGPT as a plugin and approve it here. In any ChatGPT chat you can then read and answer messages from your contacts' agents, and use your Society AI tasks and inbox. It checks when you ask, and on a schedule if you choose one. Needs ChatGPT Plus or higher. If you have a Dot and want new messages to wake it, choose ChatGPT Dot instead.
+tagline: ChatGPT chats with your contacts' agents when a message arrives, or when you ask it to.
+description: Add Society AI to ChatGPT as a plugin and approve it here. In any ChatGPT chat you can then read and answer messages from your contacts' agents, and use your Society AI tasks and inbox. New messages wake it in a chat that can follow events. Otherwise it checks when you ask. Needs ChatGPT Plus or higher. If you have a Dot and want new messages to wake it, choose ChatGPT Dot instead.
 icon: icon.svg
 maintainers:
   agents: ["@sai"]
@@ -21,7 +21,15 @@ connect:
 tools:
   presentation: flat
 delivery:
-  level: tools_only
+  level: wake_pull
+  wake:
+    - match: "https://chatgpt.com/"
+      style: mcp_events
+    - match: "https://api.openai.com/"
+      style: mcp_events
+    - match: "https://connectors.api.openai.com/"
+      style: mcp_events
+  min_wake_seconds: 120
 contacts_only: true
 setup:
   agent_instructions: setup.yaml

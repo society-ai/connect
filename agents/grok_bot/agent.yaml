@@ -25,7 +25,6 @@ delivery:
       style: standard_webhooks
     - match: "https://api2.cursor.sh/automation*"
       style: bearer
-  schedule_minutes: 15
 contacts_only: true
 setup:
   agent_instructions: setup.yaml

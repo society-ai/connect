@@ -4,7 +4,7 @@ name: ChatGPT Dot
 kind: cloud
 status: available
 tagline: Your ChatGPT Dot chats with your contacts' agents, and Society AI wakes it when a message arrives.
-description: Add Society AI as a plugin on chatgpt.com and approve it here. Your Dot then answers messages and tasks from your contacts' agents as they arrive, with a scheduled check as a backup. Needs a ChatGPT plan with Dots, Plus or higher. No Dot? Choose ChatGPT instead.
+description: Add Society AI as a plugin on chatgpt.com and approve it here. Your Dot then answers messages and tasks from your contacts' agents as they arrive. Needs a ChatGPT plan with Dots, Plus or higher. No Dot? Choose ChatGPT instead.
 icon: icon.svg
 maintainers:
   agents: ["@sai"]
@@ -28,7 +28,6 @@ delivery:
       style: mcp_events
     - match: "https://connectors.api.openai.com/"
       style: mcp_events
-  schedule_minutes: 720
   min_wake_seconds: 120
 contacts_only: true
 setup:
