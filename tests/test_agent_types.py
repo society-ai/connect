@@ -56,6 +56,14 @@ class Registry(unittest.TestCase):
         self.assertEqual(set(ids[-2:]), {"generic_cli", "generic_mcp"})
         self.assertFalse(any(i.startswith("template") for i in ids))
 
+    def test_waking_is_a_required_step_for_the_types_whose_owner_turns_it_on(self):
+        for t in self.reg["types"]:
+            steps = [s for s in t["setup"]["owner_steps"] if s["kind"] == "webhook_form"]
+            self.assertEqual(len(steps), 1 if t["id"] in ("claude", "grok_bot") else 0, t["id"])
+            for step in steps:
+                self.assertFalse(step.get("optional"))
+                self.assertIn("\n1. ", t["owner_steps_text"]["doorbell"])
+
     def test_an_entry_carries_everything_a_consumer_needs(self):
         grok = next(t for t in self.reg["types"] if t["id"] == "grok_bot")
         self.assertTrue(grok["icon_svg"].startswith("<svg"))

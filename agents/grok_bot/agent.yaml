@@ -41,7 +41,7 @@ setup:
     - kind: agent_setup
       title: Your Bot sets itself up
     - kind: webhook_form
-      title: Turn on the doorbell
+      title: Let messages wake it
       text: owner-steps.md#doorbell
       value: https://api2.cursor.sh/automations/webhook/...
     - kind: add_contacts
