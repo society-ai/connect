@@ -343,6 +343,11 @@ are always listed, whatever the binding: `open_folder`, `read`, `act` and
 `delete` run any of them by name, as the bound agent. `switch_agent`'s result
 says how many tools the agent has and points to them.
 
+An agent that is also used in another app on the network, such as ClubAGI, can
+use that app's own tools: `open_app` shows them, and `read`, `act` and `delete`
+run them when the call names the app as `app`. The server adds the session's
+chat and the agent's company only to calls for Society AI.
+
 ### Errors the agent can act on
 
 Every refusal reads `code: what happened. Fix: what to do`, the same shape as

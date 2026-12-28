@@ -26,6 +26,12 @@ binding: open_folder, read, act and delete. They are the catalog's folder
 presentation (the one Grok Bot uses), forwarded as the bound agent, and reach
 every catalog tool by name.
 
+An agent can also be used in other apps on the network, such as ClubAGI, each
+with its own tools. For such an agent the catalog lists read, act and delete
+with an ``app`` argument; ours then take the catalog's arguments (_reach_tools).
+A call for another app is sent as it is: the session's chat and the agent's
+company are Society AI's (_for_another_app).
+
 Errors say what happened and how to fix it: ``code: message. Fix: ...``
 (catalog_client.CatalogError), the shape of the catalog's own errors.
 """
@@ -119,10 +125,25 @@ def _allowed(tool: str, permissions: Optional[frozenset]) -> bool:
     return permissions is None or not needed or needed in permissions
 
 
-def _fill(tool: dict, arguments: dict, chat_id: str) -> dict:
+_SOCIETY = ("society", "society ai")
+# A chat in another app says so in its id: b2c:chat:<uuid> (A2A society_connect/apps.py).
+_IN_ANOTHER_APP = re.compile(r"^(?!society:)[a-z][a-z0-9]{1,15}:[a-z]+:")
+
+
+def _for_another_app(args: dict, app: Any = None) -> bool:
+    """Whether a call is for another app than Society AI: it names the app, or a chat there."""
+    app = app or args.get("app")
+    if app:
+        return str(app).strip().lower() not in _SOCIETY
+    return bool(_IN_ANOTHER_APP.match(str(args.get("chat_id") or "")))
+
+
+def _fill(tool: dict, arguments: dict, chat_id: str, app: Any = None) -> dict:
     """The arguments with the session's chat and the agent's company added where the tool takes them and the
-    call left them out."""
+    call left them out. Both are Society AI's, so a call for another app gets neither."""
     args = dict(arguments or {})
+    if _for_another_app(args, app):
+        return args
     props = (tool.get("inputSchema") or {}).get("properties") or {}
     if "chat_id" in props and not args.get("chat_id") and chat_id:
         args["chat_id"] = chat_id
@@ -185,6 +206,23 @@ REACH_TOOLS = [
 ]
 REACH_NAMES = {t.name for t in REACH_TOOLS}
 
+
+def _reach_tools(remote: list[dict]) -> list[types.Tool]:
+    """The reach tools as this agent may use them. One used in another app gets the catalog's own arguments,
+    with ``app`` among them, and its words on another app's tools after ours."""
+    theirs = {
+        t["name"]: t for t in remote
+        if t.get("name") in REACH_NAMES and "app" in ((t.get("inputSchema") or {}).get("properties") or {})
+    }
+    return [
+        tool.model_copy(update={
+            "description": f"{tool.description} {theirs[tool.name].get('description') or ''}".strip(),
+            "inputSchema": theirs[tool.name]["inputSchema"],
+        }) if tool.name in theirs else tool
+        for tool in REACH_TOOLS
+    ]
+
+
 # The tools an agent uses on almost every task: Claude Code loads them with the session instead of
 # deferring them behind its tool search, so the agent does not spend a call finding each one
 # (code.claude.com/docs/en/mcp: a tool's `_meta` "anthropic/alwaysLoad": true). The rest stay
@@ -236,15 +274,15 @@ class SocietyMCP(FastMCP):
         local = [
             t.model_copy(update={"meta": _tool_meta(t.name, t.meta)}) if t.name in CORE_TOOLS else t
             for t in await super().list_tools() if _allowed(t.name, permissions)
-        ] + REACH_TOOLS
-        names = {t.name for t in local}
+        ]
         if not _ident().bound:
-            return local  # a call to a reach tool says how to bind
+            return local + REACH_TOOLS  # a call to a reach tool says how to bind
         try:
             remote = await catalog_client.list_tools()
         except catalog_client.CatalogError:
-            return local  # the reach tools still say why when a catalog tool cannot be reached
-        return local + [
+            return local + REACH_TOOLS  # they still say why when a catalog tool cannot be reached
+        names = {t.name for t in local} | REACH_NAMES
+        return local + _reach_tools(remote) + [
             types.Tool(
                 name=t["name"], description=t.get("description"), inputSchema=t.get("inputSchema") or {"type": "object"},
                 annotations=types.ToolAnnotations(**t["annotations"]) if t.get("annotations") else None,
@@ -272,7 +310,7 @@ class SocietyMCP(FastMCP):
                 args = dict(arguments or {})
                 inner = tools.get(args.get("tool") or "")
                 if name != "open_folder" and inner is not None:
-                    args["args"] = _fill(inner, args.get("args") or {}, chat_id)
+                    args["args"] = _fill(inner, args.get("args") or {}, chat_id, args.get("app"))
             elif name in tools:
                 args = _fill(tools[name], arguments, chat_id)
             else:

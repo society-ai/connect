@@ -207,6 +207,67 @@ class ReachesToolsMissingFromTheList(ProxyTest):
         self.assertEqual(self.catalog.sent[-1]["body"]["params"]["arguments"], {"tool": "no_such_tool", "args": {"x": 1}})
 
 
+class UsesAnotherAppsTools(ProxyTest):
+    """An agent also used in another app on the network, such as ClubAGI (A2A docs/design/app-tools-and-guides.md)."""
+
+    VERBS = [{"name": verb, "description": f"Use another app's own tool ({verb}).", "inputSchema": {
+        "type": "object", "properties": {
+            "tool": {"type": "string"}, "app": {"anyOf": [{"type": "string"}, {"type": "null"}]}, "args": {"type": "object"}},
+        "required": ["tool"]}} for verb in ("read", "act", "delete")]
+    SHARED = {"name": "send_message", "inputSchema": {"type": "object", "properties": {
+        "app": {"type": "string"}, "text": {"type": "string"}, "chat_id": {"type": "string"},
+        "company_id": {"type": "string"}}}}
+    THERE = "b2c:chat:5d86bae8-0000-4000-8000-00000000000f"
+
+    def setUp(self):
+        super().setUp()
+        self.who = ident(company_id=COMPANY)
+        listed = mock.patch.object(catalog_client, "list_tools", new=mock.AsyncMock(
+            return_value=[*CATALOG_TOOLS, self.SHARED, *self.VERBS]))
+        listed.start()
+        self.patches.append(listed)
+
+    def sent(self, name, args):
+        self.call(name, args)
+        return self.catalog.sent[-1]["body"]["params"]["arguments"]
+
+    def test_the_list_says_an_app_can_be_named(self):
+        tools = asyncio.run(mcp_server.mcp.list_tools())
+        self.assertEqual(len(tools), len({t.name for t in tools}))
+        by_name = {t.name: t for t in tools}
+        for verb in ("read", "act", "delete"):
+            self.assertIn("app", by_name[verb].inputSchema["properties"])
+            self.assertIn("Use a Society AI tool", by_name[verb].description)
+            self.assertIn("another app's own tool", by_name[verb].description)
+        self.assertTrue(by_name["delete"].annotations.destructiveHint)
+        self.assertNotIn("app", by_name["open_folder"].inputSchema["properties"])
+
+    def test_an_agent_in_no_other_app_sees_nothing_of_it(self):
+        with mock.patch.object(catalog_client, "list_tools", new=mock.AsyncMock(return_value=CATALOG_TOOLS)):
+            tools = {t.name: t for t in asyncio.run(mcp_server.mcp.list_tools())}
+        self.assertNotIn("app", tools["act"].inputSchema["properties"])
+
+    def test_another_apps_tool_gets_nothing_of_society_ais(self):
+        # It has the name of a Society AI tool that takes a chat and a company.
+        for call in (
+            {"app": "ClubAGI", "tool": "list_company_agents", "args": {"x": 1}},
+            {"tool": "list_company_agents", "args": {"app": "b2c"}},
+            {"tool": "list_company_agents", "args": {"chat_id": self.THERE}},
+        ):
+            self.assertEqual(self.sent("read", call), call)
+
+    def test_a_shared_tool_used_in_another_app_does_not_get_the_sessions_chat(self):
+        for args in ({"app": "ClubAGI", "text": "hi"}, {"chat_id": self.THERE, "text": "hi"}):
+            self.assertEqual(self.sent("send_message", args), args)
+
+    def test_society_ais_own_calls_are_filled_as_before(self):
+        filled = {"chat_id": CHAT, "company_id": COMPANY}
+        self.assertEqual(self.sent("send_message", {"text": "hi"}), {"text": "hi", **filled})
+        self.assertEqual(self.sent("send_message", {"app": "Society AI"}), {"app": "Society AI", **filled})
+        self.assertEqual(self.sent("act", {"app": "society", "tool": "list_company_agents"}),
+                         {"app": "society", "tool": "list_company_agents", "args": filled})
+
+
 class ErrorsSayHowToFixThem(ProxyTest):
     def text(self, result):
         self.assertTrue(result.isError)
