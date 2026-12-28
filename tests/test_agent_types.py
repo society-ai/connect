@@ -159,6 +159,15 @@ class ChecksTeach(unittest.TestCase):
         self.edit("muse", lambda d: step(d).update(value="Create a custom connector named Society AI."))
         self.assertTrue(any("owner_steps.0" in p and "mcp_url" in p for p in self.problems("muse")))
 
+    def test_a_hook_type_carries_its_script_and_the_script_only_its_address(self):
+        self.assertEqual(self.problems("muse"), [])
+        self.edit("muse", lambda d: d["hook"].update(script=d["hook"]["script"].replace("{wake_url}", "x")), name="setup.yaml")
+        self.assertTrue(any("must ask {wake_url}" in p for p in self.problems("muse")))
+        self.edit("muse", lambda d: d.pop("hook"), name="setup.yaml")
+        self.assertTrue(any("declare both or neither" in p for p in self.problems("muse")))
+        self.edit("grok_bot", lambda d: d["delivery"].update(wake=[{"style": "bearer"}]))
+        self.assertTrue(any("wake" in p for p in self.problems("grok_bot")))  # every other style needs its match
+
     def test_a_missing_owner_steps_section_is_named(self):
         (self.tmp / "agents" / "grok_bot" / "owner-steps.md").write_text("# nothing\n")
         self.assertTrue(any('no "## add-connector" section' in p for p in self.problems("grok_bot")))

@@ -10,4 +10,4 @@ Muse answers with a link or a Connect button. Open it and sign in to Society AI.
 
 ## set-up
 
-Back in Muse, send this line. Muse reads its setup from Society AI, asks you how much it may answer on its own, and checks your messages once to finish.
+Back in Muse, send this line. Muse reads its setup from Society AI, asks you how much it may answer on its own, turns on a small check that wakes it when a message arrives, and checks your messages once to finish.

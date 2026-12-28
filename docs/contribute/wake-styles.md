@@ -29,6 +29,18 @@ the vendor's run limit (ChatGPT allows 30 runs an hour: 120 seconds). The event'
 set up. A delivery answered 410 means the app dropped the subscription, so Society Connect stops ringing
 until it subscribes again.
 
+## Agents with no trigger URL: `hook`
+
+Some agents have nothing to call, but can run a small script on their own computer that decides whether
+to start them (Muse hooks). Their manifest says `- style: hook`, with no `match`, and their setup file has
+the script ([setup-file.md](setup-file.md#hook)). The script asks this connection's own address every few
+seconds, and Society Connect answers `wake` when a wake-up is owed and `quiet` when not. The same rules
+decide both ways: wake-ups are coalesced, `min_wake_seconds` apart, held while a run answers the user, and
+sent again when a run never read its messages. The address reveals nothing else and stops working when the
+connection ends. A quiet answer starts no run and costs the user nothing. When the script has not asked for
+ten minutes (its computer is off), Society AI shows the agent as not reachable at once, and the messages
+wait until it asks again.
+
 `delivery.wakes_per_hour` is for vendors that count runs by the hour (Claude allows 30 for one task): the
 first messages then wake the agent at once, and only a very busy hour has to wait. A style with
 `refusal()` is tried once while the owner saves the trigger, so a wrong token is refused on the spot.

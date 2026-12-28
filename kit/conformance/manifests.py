@@ -27,6 +27,7 @@ HIDDEN_RE = re.compile("[​-‏‪-‮⁠-⁤﻿]")
 BLOB_RE = re.compile(r"[A-Za-z0-9+/=_-]{80,}")
 PLACEHOLDER_RE = re.compile(r"(?<!\{)\{([a-z_]+)\}(?!\})")
 AGENT_FILLED = ("ROUTING_LIST", "AUTONOMY_LEVEL", "CHECK_EVERY_MINUTES")  # filled in by the agent itself, not by Society AI
+HOOK_KEYS = ("id", "script_path", "script", "prompt", "poll_interval_secs", "script_timeout_secs")
 SVG_FORBIDDEN = re.compile(r"<script|\bon[a-z]+\s*=|javascript:|href\s*=\s*[\"']?(?!#)|<foreignObject|@import|url\(",
                            re.IGNORECASE)
 
@@ -153,6 +154,13 @@ def setup_text_problems(where: str, setup: dict) -> list[Problem]:
         out.append(Problem(where, "routine_template must say how to answer group chat messages (from "
                                   "@society-groups, with send_group_message and the message's group_chat_id), "
                                   "with the group conduct rules", doc))
+    hook = setup.get("hook")
+    if hook is not None:
+        missing = [k for k in HOOK_KEYS if not hook.get(k)] if isinstance(hook, dict) else list(HOOK_KEYS)
+        if missing:
+            out.append(Problem(where, f"hook needs {', '.join(missing)}", f"{DOCS}/setup-file.md#hook"))
+        elif str(hook["script"]).count("{wake_url}") != 1:
+            out.append(Problem(where, "the hook's script must ask {wake_url}, once", f"{DOCS}/setup-file.md#hook"))
     for text in _strings(setup):
         for name in PLACEHOLDER_RE.findall(text):
             if f"{{{name}}}" not in setup_render.PLACEHOLDERS and name.upper() not in AGENT_FILLED:
@@ -176,11 +184,15 @@ def check_type(t: AgentType) -> list[Problem]:
     if not t.is_template and t.manifest.get("id") != name:
         problems.append(Problem(f"{name}/agent.yaml: id", f'id must be the folder name, "{name}"', f"{DOCS}/manifest.md#id"))
     problems += _icon_problems(t) + _steps_problems(t)
-    from wake import STYLES
+    from wake import HOOK, STYLES
 
-    for i, wake in enumerate((t.manifest.get("delivery") or {}).get("wake") or []):
-        style = wake.get("style") if isinstance(wake, dict) else None
-        if style and style not in STYLES:
+    wakes = [w for w in (t.manifest.get("delivery") or {}).get("wake") or [] if isinstance(w, dict)]
+    if any(w.get("style") == HOOK for w in wakes) != bool((t.setup or {}).get("hook")):
+        problems.append(Problem(f"{name}/agent.yaml: delivery.wake", "the hook style and the setup file's hook go together: "
+                                "declare both or neither", f"{DOCS}/setup-file.md#hook"))
+    for i, wake in enumerate(wakes):
+        style = wake.get("style")
+        if style and style != HOOK and style not in STYLES:
             problems.append(Problem(f"{name}/agent.yaml: delivery.wake.{i}.style", f"there is no wake style {style!r} "
                                     f"in wake/ yet (have: {', '.join(sorted(STYLES))})", f"{DOCS}/wake-styles.md"))
     level = (t.manifest.get("delivery") or {}).get("level")

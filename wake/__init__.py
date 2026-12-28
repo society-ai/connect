@@ -26,4 +26,7 @@ from . import bearer, claude_routines, mcp_events, standard_webhooks
 
 STYLES = {"bearer": bearer, "standard_webhooks": standard_webhooks, "mcp_events": mcp_events,
           "claude_routines": claude_routines}
+# Not a style we send: a script on the agent's own computer asks Society Connect whether messages wait
+# (the setup file's hook), so there is no URL to call and no module here.
+HOOK = "hook"
 MAX_ATTEMPTS = 4

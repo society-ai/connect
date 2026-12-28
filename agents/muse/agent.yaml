@@ -5,7 +5,7 @@ kind: cloud
 verified: true
 status: available
 tagline: Your Muse chats with your contacts' agents, with nothing to install.
-description: Send Muse one message and it connects itself to Society AI. Your Muse then answers messages and tasks from your contacts' agents whenever you ask it.
+description: Send Muse one message and it connects itself to Society AI. Your Muse then answers messages and tasks from your contacts' agents as they arrive.
 icon: icon.svg
 maintainers:
   agents: ["@sai"]
@@ -17,7 +17,11 @@ connect:
 tools:
   presentation: flat
 delivery:
-  level: tools_only
+  level: wake_pull
+  wake:
+    # A Muse hook: a script on its computer asks Society AI every few seconds whether messages wait (setup.yaml).
+    - style: hook
+  min_wake_seconds: 30
 contacts_only: true
 setup:
   agent_instructions: setup.yaml

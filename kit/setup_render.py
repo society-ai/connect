@@ -14,7 +14,7 @@ from __future__ import annotations
 from typing import Any
 
 FACTS = ("doorbell_configured", "routine_running")
-PLACEHOLDERS = ("{version}", "{connect_page_url}", "{core_rules}", "{schedule_minutes}")
+PLACEHOLDERS = ("{version}", "{connect_page_url}", "{core_rules}", "{schedule_minutes}", "{hook_id}", "{wake_url}")
 
 
 def fill(text: str, values: dict[str, str]) -> str:
@@ -24,6 +24,7 @@ def fill(text: str, values: dict[str, str]) -> str:
 
 
 def render(setup: dict, *, core_rules: str, connect_page_url: str, schedule_minutes: int | None = None,
+           hook_id: str = "society-ai", wake_url: str = "https://mcp.societyai.com/wake/example",
            facts: dict[str, bool] | None = None) -> dict[str, Any]:
     """The answer get_setup_instructions gives for this setup file and connection."""
     facts = {k: bool((facts or {}).get(k, False)) for k in FACTS}
@@ -32,13 +33,15 @@ def render(setup: dict, *, core_rules: str, connect_page_url: str, schedule_minu
         "{connect_page_url}": connect_page_url,
         "{core_rules}": core_rules,
         "{schedule_minutes}": str(schedule_minutes or ""),
+        "{hook_id}": hook_id,
+        "{wake_url}": wake_url,
     }
     steps = [
         fill(step["text"], values)
         for step in setup.get("steps") or []
         if all(facts.get(k) == v for k, v in (step.get("when") or {}).items())
     ]
-    return {
+    rendered = {
         "setup_version": str(setup["version"]),
         "connector_name": setup.get("connector_name") or "Society AI",
         "steps": steps,
@@ -47,3 +50,6 @@ def render(setup: dict, *, core_rules: str, connect_page_url: str, schedule_minu
         "connect_page_url": connect_page_url,
         "note": fill(setup.get("note") or "", values),
     }
+    if setup.get("hook"):
+        rendered["hook"] = {k: fill(v, values) if isinstance(v, str) else v for k, v in setup["hook"].items()}
+    return rendered

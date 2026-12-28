@@ -79,15 +79,18 @@
         "level": {"enum": ["tools_only", "scheduled_pull", "wake_pull", "push"], "description": "The highest delivery level this type supports (docs/contribute/manifest.md#delivery)."},
         "wake": {
           "type": "array",
-          "description": "wake_pull: the trigger URLs Society Connect may wake, and how.",
+          "description": "wake_pull: the trigger URLs Society Connect may wake, and how, or {style: hook} for an agent that asks Society Connect itself.",
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["match", "style"],
+            "required": ["style"],
             "properties": {
               "match": {"type": "string", "pattern": "^https://[a-z0-9.-]+\\.[a-z]{2,}/[A-Za-z0-9/._~-]*\\*?$", "description": "An https URL prefix, ending in * to match anything after it."},
-              "style": {"enum": ["bearer", "standard_webhooks", "mcp_events", "claude_routines"], "description": "A module in wake/."}
-            }
+              "style": {"enum": ["bearer", "standard_webhooks", "mcp_events", "claude_routines", "hook"], "description": "A module in wake/, or hook: the agent's own script asks whether messages wait."}
+            },
+            "if": {"properties": {"style": {"const": "hook"}}},
+            "then": {"not": {"required": ["match"]}},
+            "else": {"required": ["match"]}
           }
         },
         "schedule_minutes": {"type": "integer", "minimum": 5, "maximum": 1440, "description": "scheduled_pull and wake_pull: how often the agent's own schedule checks."},
