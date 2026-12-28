@@ -212,9 +212,10 @@ class ChecksTeach(unittest.TestCase):
             self.assertNotIn("{CHECK_EVERY_MINUTES}", text)
 
     def test_no_agent_is_set_up_to_check_on_a_schedule(self):
-        """An arriving message wakes the agent (2026-12-26). One that nothing can wake checks when it is asked."""
+        """An arriving message wakes the agent (2026-12-26). One that nothing can wake checks when it is asked.
+        Muse is the exception (2026-12-28): what wakes it stops when its computer goes idle."""
         for t in registry.read_all():
-            if t.id.startswith("_") or not t.setup:
+            if t.id.startswith("_") or t.id == "muse" or not t.setup:
                 continue
             self.assertNotIn("schedule_minutes", t.manifest["delivery"], t.id)
             text = str(t.setup)
@@ -222,6 +223,14 @@ class ChecksTeach(unittest.TestCase):
                 self.assertNotIn(loop, text, t.id)
             if t.manifest["delivery"]["level"] == "wake_pull":
                 self.assertRegex(text, "(?i)(never check|do not add a schedule)", t.id)
+
+    def test_muse_also_checks_every_hour_for_what_the_hook_missed(self):
+        muse = next(t for t in registry.read_all() if t.id == "muse")
+        self.assertNotIn("schedule_minutes", muse.manifest["delivery"])  # it reports its own: 0 when its owner wants none
+        text = str(muse.setup)
+        self.assertIn("runs every 60 minutes", text)
+        self.assertIn("never have two", text)
+        self.assertNotIn("check_every_minutes=0", text)
 
     def test_chatgpt_and_its_dot_share_a_client_and_the_same_events(self):
         types = {t.id: t for t in registry.read_all()}
