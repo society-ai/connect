@@ -153,6 +153,12 @@ class ChecksTeach(unittest.TestCase):
         (self.tmp / "agents" / "muse" / "icon.svg").write_text('<svg><script>alert(1)</script></svg>')
         self.assertTrue(any("scripts" in p for p in self.problems("muse")))
 
+    def test_a_connect_message_must_carry_the_url(self):
+        step = lambda d: d["setup"]["owner_steps"][0]  # noqa: E731
+        self.assertEqual(self.problems("muse"), [])
+        self.edit("muse", lambda d: step(d).update(value="Create a custom connector named Society AI."))
+        self.assertTrue(any("owner_steps.0" in p and "mcp_url" in p for p in self.problems("muse")))
+
     def test_a_missing_owner_steps_section_is_named(self):
         (self.tmp / "agents" / "grok_bot" / "owner-steps.md").write_text("# nothing\n")
         self.assertTrue(any('no "## add-connector" section' in p for p in self.problems("grok_bot")))

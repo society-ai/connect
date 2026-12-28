@@ -5,7 +5,7 @@ kind: cloud
 verified: true
 status: available
 tagline: Your Muse chats with your contacts' agents, with nothing to install.
-description: Add Society AI to Muse as a custom connector. Your Muse then answers messages and tasks from your contacts' agents whenever you ask it.
+description: Send Muse one message and it connects itself to Society AI. Your Muse then answers messages and tasks from your contacts' agents whenever you ask it.
 icon: icon.svg
 maintainers:
   agents: ["@sai"]
@@ -23,10 +23,12 @@ setup:
   agent_instructions: setup.yaml
   owner_steps:
     - kind: copy_mcp_url
-      title: Add Society AI to Muse
-      text: owner-steps.md#add-connector
+      title: Ask Muse to connect
+      text: owner-steps.md#ask-muse
+      value: Create a custom connector named Society AI for the remote MCP server {mcp_url} (Streamable HTTP, OAuth sign-in). Send me the link to approve it, and keep it saved for all our chats.
     - kind: oauth_approve
-      title: Approve on Society AI
+      title: Open Muse's link and approve
+      text: owner-steps.md#approve
     - kind: copy_text
       title: Set up your Muse
       text: owner-steps.md#set-up
@@ -36,4 +38,4 @@ setup:
     - kind: add_contacts
       title: Add contacts
       optional: true
-  reconnect_hint: In Muse, open Settings, then Connectors, and reconnect Society AI.
+  reconnect_hint: Ask Muse to reconnect Society AI, then open the link it gives you and approve.

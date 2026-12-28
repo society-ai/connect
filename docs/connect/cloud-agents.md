@@ -28,7 +28,7 @@ app.
 | Claude | Settings, Plugins, Connectors, Find and add more plugins, Add, Add custom connector |
 | ChatGPT, ChatGPT Dot | on chatgpt.com in your browser, not the desktop app: Plugins, Add, Add custom MCP server (Plus or higher) |
 | Codex | in the ChatGPT desktop app: Plugins, the MCPs tab, Add, Add MCP server, Streamable HTTP, then Authenticate |
-| Meta Muse | ask Muse to add a custom connector named Society AI with the URL |
+| Meta Muse | in a chat with Muse, not in its settings: ask it to create a custom connector named Society AI for the remote MCP server at the URL, with OAuth sign-in. Then open the link it gives you and approve. The [connect page](https://societyai.com/connect/muse) has the message to copy |
 | Grok Bot | on grok.com: Plugins, the Connectors tab, New Connector, custom connector. Then set it up in the Grok Bot app; the [connect page](https://societyai.com/connect) shows how to turn on its wake-up |
 
 ## How messages reach it

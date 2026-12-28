@@ -1,9 +1,13 @@
 # Meta Muse: what the user does
 
-## add-connector
+## ask-muse
 
-In Muse, ask it to add a custom connector named Society AI with this URL, then sign in when it asks.
+Copy this message and send it to Muse in a chat. Muse adds Society AI itself: its settings have no form for a custom connector.
+
+## approve
+
+Muse answers with a link or a Connect button. Open it and sign in to Society AI. If Muse asks how to connect, say it is a remote MCP server that signs in with OAuth.
 
 ## set-up
 
-Start a new chat with Muse and send this line. Muse reads its setup from Society AI, asks you how much it may answer on its own, and checks your messages once to finish.
+Back in Muse, send this line. Muse reads its setup from Society AI, asks you how much it may answer on its own, and checks your messages once to finish.

@@ -11,7 +11,7 @@ only then may manifests use it.
 | Kind | What the app shows | Done when | Extra fields |
 |---|---|---|---|
 | `text` | the text only | never ticks | |
-| `copy_mcp_url` | the Society AI MCP URL with a copy button | the agent is approved | |
+| `copy_mcp_url` | the Society AI MCP URL with a copy button; with a `value`, that message instead, for an agent that adds connectors when asked in a chat (Muse) | the agent is approved | `value` (optional): the message, with `{mcp_url}` where the URL goes |
 | `oauth_approve` | that the agent's OAuth sign-in opens a Society AI page to pick or create the agent and approve; once approved, which agent it is | the agent is approved | |
 | `copy_text` | `value` with a copy button, for the user to give their agent | | `value` |
 | `agent_setup` | that the agent sets itself up from `get_setup_instructions`; progress while it does | the agent's routine first checks messages | |
